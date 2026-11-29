@@ -32,6 +32,10 @@ public class TimerManager
     public TimeSpan RemainingUsage => _remainingUsage;
     public TimeSpan RemainingBreak => _remainingBreak;
 
+    // For supervision relaunches: the real wall-clock remainder of the break,
+    // computed fresh so a relaunched overlay always gets the true value.
+    public TimeSpan BreakRemaining => _isOnBreak ? _breakEndUtc - DateTime.UtcNow : TimeSpan.Zero;
+
     private readonly ActivityMonitor _activityMonitor;
 
     // Long-absence exclusion: idle beyond the threshold stops counting.

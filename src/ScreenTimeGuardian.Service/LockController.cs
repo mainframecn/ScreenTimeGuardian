@@ -11,6 +11,11 @@ public class LockController
 
     public bool IsLocked { get; private set; }
 
+    // Supervision (PLAN.md D): IsLocked alone lies - the process can die
+    // (boot with no user session yet, killed overlay) while the flag stays
+    // true. Liveness is what the Worker's supervision loop keys on.
+    public bool IsOverlayAlive => _lockScreenProcess != null && !_lockScreenProcess.HasExited;
+
     public LockController(ILogger? logger = null)
     {
         _logger = logger;
@@ -18,10 +23,20 @@ public class LockController
 
     public void Lock(AppConfig config, TimeSpan? remaining = null)
     {
-        if (IsLocked)
+        if (IsLocked && IsOverlayAlive)
         {
             _logger?.LogWarning("Already locked, ignoring lock request.");
             return;
+        }
+
+        if (IsLocked && !IsOverlayAlive)
+        {
+            // Previous launch died (no user session at boot, or the overlay
+            // was killed): forget it and launch a fresh one below.
+            _logger?.LogWarning("Lock screen process is gone; re-launching.");
+            _lockScreenProcess?.Dispose();
+            _lockScreenProcess = null;
+            IsLocked = false;
         }
 
         // --seconds is the resumed-break path (PLAN.md T1): the child must see
@@ -48,9 +63,13 @@ public class LockController
             // ever drawn on the desktop). Launch with our SYSTEM token relocated to
             // the interactive console session instead.
             _lockScreenProcess = SessionLauncher.Launch(lockScreenPath, launchArgs);
-            if (_lockScreenProcess == null)
+            if (_lockScreenProcess == null && Environment.UserInteractive)
             {
-                // Fallback: direct launch (works for dev-run/console mode).
+                // Fallback: direct launch - ONLY valid for dev-run/console
+                // mode, where this process already sits in the user's session.
+                // Under the service it would create a session-0 process: alive
+                // but with no reachable window, which supervision would then
+                // wrongly consider a locked screen.
                 _logger?.LogWarning("Session launch unavailable; falling back to direct start.");
                 _lockScreenProcess = Process.Start(new ProcessStartInfo
                 {
@@ -59,6 +78,13 @@ public class LockController
                     UseShellExecute = false,
                     CreateNoWindow = true
                 });
+            }
+            else if (_lockScreenProcess == null)
+            {
+                // No user session yet (boot before logon): leave IsLocked
+                // false so supervision retries until one exists.
+                _logger?.LogWarning("No user session to show the lock screen in yet; supervision will retry.");
+                return;
             }
 
             IsLocked = true;

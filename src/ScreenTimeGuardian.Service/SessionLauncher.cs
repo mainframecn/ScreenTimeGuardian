@@ -37,6 +37,19 @@ internal static class SessionLauncher
                 return null;
             }
 
+            // A real USER must be logged on. Before logon the console session
+            // exists but belongs to winlogon: a process launched there is
+            // alive on the logon desktop and INVISIBLE to the child forever
+            // (a liveness-only check would then never retry). WTSQueryUserToken
+            // succeeds only once a user token exists for the session - until
+            // then we refuse the launch and let supervision retry.
+            if (!WTSQueryUserToken(sessionId, out var userProbe))
+            {
+                GuardLog.Warn($"session launch: no user logged on in session {sessionId} yet; not launching");
+                return null;
+            }
+            CloseHandle(userProbe);
+
             if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, out processToken))
             {
                 GuardLog.Warn($"session launch: OpenProcessToken failed err={Marshal.GetLastWin32Error()}");
@@ -148,6 +161,8 @@ internal static class SessionLauncher
 
     [DllImport("kernel32.dll")]
     private static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSQueryUserToken(uint sessionId, out IntPtr token);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
