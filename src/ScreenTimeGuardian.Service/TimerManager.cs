@@ -52,17 +52,43 @@ public class TimerManager
         _activityMonitor = new ActivityMonitor(idleThresholdSeconds: 300);
     }
 
-    // restoredUsageSec: usage already charged before the machine went down
-    // (persisted state, PLAN.md T1) - a reboot must not hand out a fresh budget.
-    public void Start(AppConfig config, bool excludeIdleTime = true, double restoredUsageSec = 0)
+    // restoredUsageSec / restoredUsageEndUtc: what was charged before the
+    // machine went down (PLAN.md T1). The deadline form is authoritative -
+    // it is the full-date wall-clock moment this window was due to expire.
+    public void Start(AppConfig config, bool excludeIdleTime = true,
+        double restoredUsageSec = 0, DateTime? restoredUsageEndUtc = null,
+        double restoredRemainingSec = -1)
     {
         _config = config;
         _excludeIdleTime = excludeIdleTime;
-        _usageAccumSec = Math.Max(0, restoredUsageSec);
-        _usageStartTime = DateTime.UtcNow - TimeSpan.FromSeconds(_usageAccumSec);
+        if (restoredRemainingSec >= 0)
+        {
+            // Remaining time is authoritative when the parent changed the
+            // usage limit while the machine was off (deadline came from the
+            // old limit): restore exactly the real wall-clock remainder.
+            _usageAccumSec = Math.Max(0,
+                TimeSpan.FromMinutes(config.UsageDurationMinutes).TotalSeconds - restoredRemainingSec);
+            _usageStartTime = DateTime.UtcNow - TimeSpan.FromSeconds(_usageAccumSec);
+        }
+        else if (restoredUsageEndUtc.HasValue)
+        {
+            // Derive everything from the saved deadline, never from seconds
+            // alone: a machine that was off for 20 minutes inside a window
+            // must come back with only the real remainder, not a fresh budget
+            // and not a charge for the time it was powered down.
+            _usageStartTime = restoredUsageEndUtc.Value - TimeSpan.FromMinutes(config.UsageDurationMinutes);
+            _usageAccumSec = Math.Max(0, (DateTime.UtcNow - _usageStartTime).TotalSeconds);
+        }
+        else
+        {
+            _usageAccumSec = Math.Max(0, restoredUsageSec);
+            _usageStartTime = DateTime.UtcNow - TimeSpan.FromSeconds(_usageAccumSec);
+        }
         _isOnBreak = false;
         _warning5Sent = false;
         _warning1Sent = false;
+        _remainingUsage = TimeSpan.FromMinutes(config.UsageDurationMinutes) -
+                          TimeSpan.FromSeconds(_usageAccumSec);
 
         // Event-driven activity is dead: a session-0 service receives no input
         // events, so UpdateActivity() never fires and OnBecameIdle would freeze
@@ -283,6 +309,11 @@ public class TimerManager
             var state = new GuardianState
             {
                 UsageAccumulatedSec = Math.Round(_usageAccumSec, 1),
+                // The absolute full-date deadline of the CURRENT usage window.
+                // Derived from the fixed window start, so it stays stable
+                // between the 10-second saves and survives any power cut.
+                UsageEndUtc = _isOnBreak ? null :
+                    _usageStartTime.Add(TimeSpan.FromMinutes(_config.UsageDurationMinutes)),
                 OnBreak = _isOnBreak,
                 BreakStartUtc = _breakStartTime,
                 BreakEndUtc = _isOnBreak ? _breakEndUtc : null,

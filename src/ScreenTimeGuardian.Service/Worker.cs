@@ -108,8 +108,17 @@ public class Worker : BackgroundService
                     restoredUsageSec: plan.Value.TotalSeconds);
                 break;
 
+            case StartupAction.RestoreUsageUntilDeadline:
+                _logger.LogInformation("Restoring usage until persisted deadline {Deadline:O} ({Sec}s remain).",
+                    state!.UsageEndUtc, (int)plan.Value.TotalSeconds);
+                _timerManager.Start(config, excludeIdleTime: !underService,
+                    restoredUsageEndUtc: state.UsageEndUtc!.Value,
+                    restoredRemainingSec: plan.Value.TotalSeconds);
+                break;
+
             case StartupAction.FreshBudgetAfterElapsedBreak:
-                _logger.LogInformation("Break ended while the machine was off; starting a fresh usage window.");
+            case StartupAction.FreshBudgetAfterElapsedUsage:
+                _logger.LogInformation("Persisted window ended while the machine was off; starting a fresh usage window (no lock).");
                 _timerManager.Start(config, excludeIdleTime: !underService);
                 break;
 

@@ -19,6 +19,30 @@ public class TimerManagerTests : IDisposable
     }
 
     [Fact]
+    public void StartPersistsFullDateUsageDeadline()
+    {
+        var tm = new TimerManager(null, _dir);
+        try
+        {
+            var before = DateTime.UtcNow;
+            tm.Start(new AppConfig { UsageDurationMinutes = 30, BreakDurationMinutes = 15 },
+                excludeIdleTime: false);
+
+            var state = GuardianState.Load(_dir);
+            Assert.NotNull(state);
+            Assert.NotNull(state!.UsageEndUtc);
+            // Full date+time, not just a time-of-day: 30 min from the boot
+            // moment on an exact date.
+            Assert.InRange(state.UsageEndUtc!.Value, before.AddMinutes(29), before.AddMinutes(31));
+            Assert.Equal(before.Date, state.UsageEndUtc.Value.Date);
+        }
+        finally
+        {
+            tm.Stop();
+        }
+    }
+
+    [Fact]
     public async Task RestoredUsageIsChargedImmediately()
     {
         var tm = new TimerManager(null, _dir);

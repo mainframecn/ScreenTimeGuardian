@@ -23,6 +23,11 @@ public class GuardianState
     public int Schema { get; set; } = 1;
     public string MachineId { get; set; } = Environment.MachineName;
     public double UsageAccumulatedSec { get; set; }
+    // Absolute wall-clock moment this usage window was due to expire, with
+    // full date (UTC). The accumulated seconds alone cannot answer "the
+    // machine was off at 14:30 - should it lock now?"; the deadline can.
+    // Null = legacy state file (pre-deadline), keep the old restore behavior.
+    public DateTime? UsageEndUtc { get; set; }
     public bool OnBreak { get; set; }
     public DateTime? BreakStartUtc { get; set; }
     public DateTime? BreakEndUtc { get; set; }
@@ -84,6 +89,13 @@ public class GuardianState
             if (state.UsageAccumulatedSec < 0 || double.IsNaN(state.UsageAccumulatedSec))
             {
                 throw new InvalidDataException("usageAccumulatedSec is negative or NaN");
+            }
+            // A deadline absurdly far beyond the last save is a corrupt or
+            // transplanted file: trusting it could suppress the lock forever.
+            if (state.UsageEndUtc.HasValue &&
+                state.UsageEndUtc.Value > state.LastSavedUtc.AddDays(2))
+            {
+                throw new InvalidDataException("usageEndUtc too far in the future");
             }
             if (state.OnBreak)
             {
@@ -178,6 +190,28 @@ public class GuardianState
             return new StartupPlan(StartupAction.FreshBudgetAfterElapsedBreak, TimeSpan.Zero);
         }
 
+        // No active break: the USAGE deadline decides what happens on boot.
+        // Accumulated seconds alone cannot tell us whether the machine was
+        // off when the window expired - the full-date UTC deadline can.
+        if (state.UsageEndUtc.HasValue)
+        {
+            if (nowUtc >= state.UsageEndUtc.Value)
+            {
+                // 14:00 start, 30-min limit => deadline 14:30. Booting at
+                // 14:30+ means the window elapsed while the machine was off:
+                // NO immediate lock, start a fresh budget.
+                return new StartupPlan(StartupAction.FreshBudgetAfterElapsedUsage, TimeSpan.Zero);
+            }
+
+            // Still inside the window: restore the REAL wall-clock remainder
+            // (not accumulated seconds - the machine may have been off for a
+            // while inside the window).
+            return new StartupPlan(StartupAction.RestoreUsageUntilDeadline,
+                state.UsageEndUtc.Value - nowUtc);
+        }
+
+        // Legacy state without a deadline (older app version): keep the old
+        // accumulated-seconds restore - never lose a charged day on upgrade.
         return new StartupPlan(StartupAction.RestoreUsage, TimeSpan.FromSeconds(state.UsageAccumulatedSec));
     }
 }
@@ -187,9 +221,11 @@ public enum StartupAction
     NoState,
     ResumeBreak,
     FreshBudgetAfterElapsedBreak,
-    RestoreUsage
+    FreshBudgetAfterElapsedUsage,
+    RestoreUsage,
+    RestoreUsageUntilDeadline
 }
 
-// Value: remaining break time for ResumeBreak, accumulated usage for
-// RestoreUsage, zero otherwise.
+// Value: remaining break time for ResumeBreak, remaining usage time for
+// RestoreUsageUntilDeadline, accumulated usage for RestoreUsage, zero otherwise.
 public readonly record struct StartupPlan(StartupAction Action, TimeSpan Value);
