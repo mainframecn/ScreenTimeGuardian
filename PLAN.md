@@ -274,7 +274,15 @@ resume path in LockScreen) with these notes:
   button) ARE persisted since the second update: they start a real `cause:
   "manual"` break sharing the same clock and state, so a reboot mid-manual-lock
   re-locks too, and a parent unlock cut short still writes its history line.
-  Overlay supervision on unexpected exit mid-break (§D) is still open.
+- Overlay supervision IS implemented now (2026-11-29): while a break is
+  active the Worker checks every 5 s that a live lock screen exists and
+  re-launches it with the true remaining time. SessionLauncher refuses to
+  launch until a real user token exists for the console session
+  (WTSQueryUserToken) — boot-before-logon retries until the child logs on
+  instead of leaving an invisible zombie on the winlogon desktop — and the
+  direct-start fallback is console-only. Verified: 8 relaunches at 5 s
+  cadence with correctly decreasing `--seconds`, supervision stops at break
+  end. Field test on the child's machine is the remaining gate.
 - Tests: `src/ScreenTimeGuardian.Tests` (20, run in CI) + console e2e on
   2026-11-29: reboot mid-break re-locked with the exact remaining seconds
   (19 s), reboot after break end did NOT lock, corrupt `state.json` logged

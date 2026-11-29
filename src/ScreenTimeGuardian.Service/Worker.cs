@@ -11,6 +11,14 @@ public class Worker : BackgroundService
     private readonly LockController _lockController;
     private readonly ProcessGuardian _processGuardian;
 
+    // Supervision (PLAN.md D): a break must have a lock screen on a real
+    // desktop. At boot the service starts before any user session exists, so
+    // the first launch lands nowhere - the loop below keeps retrying until a
+    // session appears. Suspended while the parent released the lock on
+    // purpose (Config utility open).
+    private bool _parentReleased;
+    private DateTime _lastSuperviseCheck = DateTime.MinValue;
+
     public Worker(ILogger<Worker> logger)
     {
         _logger = logger;
@@ -37,6 +45,7 @@ public class Worker : BackgroundService
 
         _timerManager.OnUsageTimeReached += () =>
         {
+            _parentReleased = false;
             _logger.LogWarning("Usage time reached! Triggering lock screen.");
             // Kill any live countdown cards first: "locks in Ns" is false once
             // the overlay is up, and the break-start card below must not be
@@ -85,6 +94,7 @@ public class Worker : BackgroundService
                 NotificationManager.CancelCards();
                 _processGuardian.StartProtection();
                 _lockController.Lock(config, plan.Value);
+                _parentReleased = false;
                 _timerManager.ResumeBreak(
                     state!.BreakStartUtc ?? DateTime.UtcNow,
                     state.BreakEndUtc!.Value,
@@ -112,6 +122,22 @@ public class Worker : BackgroundService
         {
             try
             {
+                // Supervision: while a break is active, the lock screen must
+                // actually exist. Checked every ~5 s: at boot this retries
+                // until the child's session exists (the lock then appears the
+                // moment they log on), and it re-launches a killed overlay.
+                // Supervised by process liveness, not the IsLocked flag.
+                if ((DateTime.UtcNow - _lastSuperviseCheck).TotalSeconds >= 5)
+                {
+                    _lastSuperviseCheck = DateTime.UtcNow;
+                    if (_timerManager.IsOnBreak && !_parentReleased && !_lockController.IsOverlayAlive)
+                    {
+                        _logger.LogWarning("Break active but no lock screen; launching ({Sec}s remaining).",
+                            (int)_timerManager.BreakRemaining.TotalSeconds);
+                        _lockController.Lock(config, _timerManager.BreakRemaining);
+                    }
+                }
+
                 var command = IpcMessages.WaitForCommand(500);
                 if (command == IpcMessages.PIN_REQUEST)
                 {
@@ -164,6 +190,7 @@ public class Worker : BackgroundService
                     // fresh budget is minted, and a reboot mid-break re-locks.
                     // (Future overlay supervision must respect this release.)
                     _logger.LogInformation("Parent release requested (config utility).");
+                    _parentReleased = true;
                     NotificationManager.CancelCards();
                     _processGuardian.StopProtection();
                     _lockController.Unlock();
