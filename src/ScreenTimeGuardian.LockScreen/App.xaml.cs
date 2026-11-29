@@ -18,7 +18,7 @@ public partial class App : System.Windows.Application
 
         GuardLog.Init("lockscreen");
 
-        int durationMinutes = 15;
+        int durationMinutes = 30;
         // --seconds is the resumed-break path (PLAN.md T1): the service passes
         // the real remaining time so the countdown starts mid-way, not at a
         // fresh full duration. Cards use their own --seconds below.

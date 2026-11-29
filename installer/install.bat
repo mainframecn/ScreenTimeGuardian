@@ -187,13 +187,13 @@ if errorlevel 1 (
     goto :askpin
 )
 set "STGPIN=%PARENT_PIN%"
-powershell -NoProfile -Command "Set-Content -Path \"$env:ProgramData\ScreenTimeGuardian\config.json\" -Value ('{\"UsageDurationMinutes\": 30, \"BreakDurationMinutes\": 15, \"ParentPin\": \"' + $env:STGPIN + '\", \"NotificationsEnabled\": true, \"NotificationWarningMinutes\": 5, \"NotificationUrgentMinutes\": 1}')"
+powershell -NoProfile -Command "Set-Content -Path \"$env:ProgramData\ScreenTimeGuardian\config.json\" -Value ('{\"UsageDurationMinutes\": 30, \"BreakDurationMinutes\": 30, \"ParentPin\": \"' + $env:STGPIN + '\", \"NotificationsEnabled\": true, \"NotificationWarningMinutes\": 5, \"NotificationUrgentMinutes\": 1}')"
 if not exist "%ProgramData%\ScreenTimeGuardian\config.json" (
     echo ERROR: could not create %ProgramData%\ScreenTimeGuardian\config.json.
     pause
     exit /b 1
 )
-echo      Settings created: 30 min usage, 15 min break, warnings at 5 and 1 min.
+echo      Settings created: 30 min usage, 30 min break, warnings at 5 and 1 min.
 echo      Change them any time in the Config app.
 :pin_ok
 

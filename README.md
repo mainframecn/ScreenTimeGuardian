@@ -30,7 +30,7 @@ Open `ScreenTimeGuardian.Config.exe` to configure:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | Usage Duration | 30 min | How long the child can use the computer |
-| Break Duration | 15 min | How long the computer is locked |
+| Break Duration | 30 min | How long the computer is locked |
 | Parent PIN | 123456 | 6-digit PIN to unlock early |
 | Notifications | Enabled | Show Toast warnings before lockout |
 | Warning Time | 5 min | When to show the warning notification |

@@ -6,7 +6,7 @@ namespace ScreenTimeGuardian.Shared;
 public class AppConfig
 {
     public int UsageDurationMinutes { get; set; } = 30;
-    public int BreakDurationMinutes { get; set; } = 15;
+    public int BreakDurationMinutes { get; set; } = 30;
     public string ParentPin { get; set; } = "123456";
     public bool NotificationsEnabled { get; set; } = true;
     public int NotificationWarningMinutes { get; set; } = 5;
