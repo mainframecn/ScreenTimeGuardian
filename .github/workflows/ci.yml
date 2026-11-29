@@ -36,6 +36,9 @@ jobs:
       - name: Build
         run: dotnet build ScreenTimeGuardian.sln -c Debug
 
+      - name: Test
+        run: dotnet test ScreenTimeGuardian.sln -c Debug --no-build
+
       # install.bat ships all three programs side by side in one folder, and
       # AppConfig.GetLockScreenPath() finds the overlay by looking next to the
       # running service. Publishing them the same way here means CI exercises

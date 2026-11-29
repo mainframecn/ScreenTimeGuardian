@@ -16,13 +16,20 @@ public class LockController
         _logger = logger;
     }
 
-    public void Lock(AppConfig config)
+    public void Lock(AppConfig config, TimeSpan? remaining = null)
     {
         if (IsLocked)
         {
             _logger?.LogWarning("Already locked, ignoring lock request.");
             return;
         }
+
+        // --seconds is the resumed-break path (PLAN.md T1): the child must see
+        // the REAL remaining time, not a fresh full duration. --duration stays
+        // the normal new-break path.
+        var launchArgs = remaining is { TotalSeconds: > 0 } r
+            ? $"--seconds {(int)Math.Ceiling(r.TotalSeconds)}"
+            : $"--duration {config.BreakDurationMinutes}";
 
         try
         {
@@ -40,7 +47,7 @@ public class LockController
             // where Windows blocks the window (observed: process alive, no window
             // ever drawn on the desktop). Launch with our SYSTEM token relocated to
             // the interactive console session instead.
-            _lockScreenProcess = SessionLauncher.Launch(lockScreenPath, $"--duration {config.BreakDurationMinutes}");
+            _lockScreenProcess = SessionLauncher.Launch(lockScreenPath, launchArgs);
             if (_lockScreenProcess == null)
             {
                 // Fallback: direct launch (works for dev-run/console mode).
@@ -48,7 +55,7 @@ public class LockController
                 _lockScreenProcess = Process.Start(new ProcessStartInfo
                 {
                     FileName = lockScreenPath,
-                    Arguments = $"--duration {config.BreakDurationMinutes}",
+                    Arguments = launchArgs,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 });
