@@ -64,11 +64,49 @@ public class Worker : BackgroundService
 
         // Idle exclusion relies on LASTINPUTINFO, which is per-session: a session-0
         // Windows service never sees the interactive user's keystrokes, so idle reads
-        // as huge and the clock freezes forever (installed app silently never locked).
+        // as huge and the clock freezes forever (installed app silently never locks).
         // Exclusion therefore runs only when we can observe real input — i.e. NOT as
         // a service. Dev-run/console mode keeps it; service mode charges time always.
         var underService = !Environment.UserInteractive;
-        _timerManager.Start(config, excludeIdleTime: !underService);
+
+        // Reconcile persisted state (PLAN.md T1): a reboot must neither bypass
+        // a break nor mint a fresh usage budget. Corrupt state falls back to a
+        // fresh budget — a bad state.json must never trap the machine.
+        var state = GuardianState.Load();
+        var plan = GuardianState.PlanStartup(state, DateTime.UtcNow);
+        switch (plan.Action)
+        {
+            case StartupAction.ResumeBreak:
+                _logger.LogWarning("Resuming break from persisted state: {Sec}s remaining.",
+                    (int)plan.Value.TotalSeconds);
+                // Same teardown/tearup as a fresh break, minus the "break
+                // started" card (the child is already locked) and minus the
+                // OnUsageTimeReached event (we perform the re-lock right here).
+                NotificationManager.CancelCards();
+                _processGuardian.StartProtection();
+                _lockController.Lock(config, plan.Value);
+                _timerManager.ResumeBreak(
+                    state!.BreakStartUtc ?? DateTime.UtcNow,
+                    state.BreakEndUtc!.Value,
+                    state.Cause);
+                break;
+
+            case StartupAction.RestoreUsage:
+                _logger.LogInformation("Restoring {Sec}s of accumulated usage from persisted state.",
+                    (int)plan.Value.TotalSeconds);
+                _timerManager.Start(config, excludeIdleTime: !underService,
+                    restoredUsageSec: plan.Value.TotalSeconds);
+                break;
+
+            case StartupAction.FreshBudgetAfterElapsedBreak:
+                _logger.LogInformation("Break ended while the machine was off; starting a fresh usage window.");
+                _timerManager.Start(config, excludeIdleTime: !underService);
+                break;
+
+            default:
+                _timerManager.Start(config, excludeIdleTime: !underService);
+                break;
+        }
 
         while (!stoppingToken.IsCancellationRequested)
         {

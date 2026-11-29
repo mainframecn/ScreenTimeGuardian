@@ -19,6 +19,10 @@ public partial class App : System.Windows.Application
         GuardLog.Init("lockscreen");
 
         int durationMinutes = 15;
+        // --seconds is the resumed-break path (PLAN.md T1): the service passes
+        // the real remaining time so the countdown starts mid-way, not at a
+        // fresh full duration. Cards use their own --seconds below.
+        int? durationSeconds = null;
 
         var args = Environment.GetCommandLineArgs();
         for (int i = 1; i < args.Length - 1; i++)
@@ -27,7 +31,14 @@ public partial class App : System.Windows.Application
             {
                 durationMinutes = parsed;
             }
+            else if (args[i] == "--seconds" && int.TryParse(args[i + 1], out var parsedSeconds))
+            {
+                durationSeconds = parsedSeconds;
+            }
         }
+        var duration = durationSeconds is > 0
+            ? TimeSpan.FromSeconds(durationSeconds.Value)
+            : TimeSpan.FromMinutes(durationMinutes);
 
         // Card mode: the service's pre-lock notification. No overlay, no input
         // blocking, no PIN handoff - one self-contained countdown window that
@@ -56,7 +67,7 @@ public partial class App : System.Windows.Application
         var parentPin = IpcMessages.WaitForPinGrant(5000) ?? string.Empty;
 
         // The PIN value is never logged, only its length.
-        GuardLog.Info($"startup duration={durationMinutes} pin length={parentPin.Length}");
+        GuardLog.Info($"startup duration={(int)duration.TotalSeconds}s pin length={parentPin.Length}");
 
         var screens = WinForms.Screen.AllScreens;
         GuardLog.Info($"displays detected: {screens.Length}");
@@ -70,7 +81,7 @@ public partial class App : System.Windows.Application
             var scaleX = Math.Max(dpiX, 1) / 96.0;
             var scaleY = Math.Max(dpiY, 1) / 96.0;
             var bounds = BoundsInWindowUnits(screen, scaleX, scaleY);
-            var window = new LockMainWindow(durationMinutes, parentPin, screen.Primary, bounds);
+            var window = new LockMainWindow(duration, parentPin, screen.Primary, bounds);
 
             _windows.Add(window);
             window.Show();

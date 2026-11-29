@@ -23,14 +23,17 @@ public partial class LockMainWindow : Window
     private TimeSpan _remainingTime;
     private bool _isUnlocked;
 
-    public LockMainWindow(int durationMinutes, string parentPin, bool interactive, Rect bounds)
+    public LockMainWindow(TimeSpan duration, string parentPin, bool interactive, Rect bounds)
     {
         InitializeComponent();
 
         _parentPin = parentPin;
         _interactive = interactive;
         _isUnlocked = false;
-        _remainingTime = TimeSpan.FromMinutes(durationMinutes);
+        // A resumed break (PLAN.md T1) arrives as --seconds with the real
+        // remaining time; a fresh break as --duration minutes. Both land here
+        // as one TimeSpan.
+        _remainingTime = duration;
 
         // Placed per display instead of maximised: "maximised" means the whole
         // desktop, which on a multi monitor machine is one window spanning both

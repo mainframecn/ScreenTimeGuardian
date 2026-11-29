@@ -6,6 +6,7 @@ namespace ScreenTimeGuardian.Service;
 public class TimerManager
 {
     private readonly ILogger? _logger;
+    private readonly string? _stateDir;
     private System.Threading.Timer? _usageTimer;
     private System.Threading.Timer? _breakTimer;
     private System.Threading.Timer? _activityCheckTimer;
@@ -13,10 +14,13 @@ public class TimerManager
     private AppConfig _config = new();
     private DateTime _usageStartTime;
     private DateTime? _breakStartTime;
+    private DateTime _breakEndUtc;
+    private string _breakCause = GuardianState.CauseUsage;
     private bool _isOnBreak;
     private bool _warning5Sent;
     private bool _warning1Sent;
-    private TimeSpan _lastUsageElapsed = TimeSpan.Zero;
+    private double _usageAccumSec;
+    private DateTime _lastStateSave = DateTime.MinValue;
     private TimeSpan _remainingUsage;
     private TimeSpan _remainingBreak;
 
@@ -36,17 +40,22 @@ public class TimerManager
     // NOT done. Toggled via Start(excludeIdleTime:) and ResetTimers().
     private bool _excludeIdleTime = true;
 
-    public TimerManager(ILogger? logger = null)
+    // stateDir is a test seam; null means the real %ProgramData% location.
+    public TimerManager(ILogger? logger = null, string? stateDir = null)
     {
         _logger = logger;
+        _stateDir = stateDir;
         _activityMonitor = new ActivityMonitor(idleThresholdSeconds: 300);
     }
 
-    public void Start(AppConfig config, bool excludeIdleTime = true)
+    // restoredUsageSec: usage already charged before the machine went down
+    // (persisted state, PLAN.md T1) - a reboot must not hand out a fresh budget.
+    public void Start(AppConfig config, bool excludeIdleTime = true, double restoredUsageSec = 0)
     {
         _config = config;
         _excludeIdleTime = excludeIdleTime;
-        _usageStartTime = DateTime.UtcNow;
+        _usageAccumSec = Math.Max(0, restoredUsageSec);
+        _usageStartTime = DateTime.UtcNow - TimeSpan.FromSeconds(_usageAccumSec);
         _isOnBreak = false;
         _warning5Sent = false;
         _warning1Sent = false;
@@ -64,11 +73,19 @@ public class TimerManager
             _activityMonitor.CheckIdleStatus();
         }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
 
-        _logger?.LogInformation("TimerManager started. Usage limit: {Minutes} min", config.UsageDurationMinutes);
+        // Persist immediately: a hard power-off seconds after boot must not
+        // lose the restored budget either.
+        SaveState();
+
+        _logger?.LogInformation("TimerManager started. Usage limit: {Minutes} min, restored usage: {Sec}s",
+            config.UsageDurationMinutes, restoredUsageSec);
     }
 
     public void Stop()
     {
+        // Graceful stop keeps the charged budget (a service restart must not
+        // reset the usage day). Hard power-off is covered by the periodic save.
+        SaveState();
         _usageTimer?.Dispose();
         _breakTimer?.Dispose();
         _activityCheckTimer?.Dispose();
@@ -85,6 +102,8 @@ public class TimerManager
     // place. Usage charged so far is preserved (elapsed derives from
     // _usageStartTime), totals re-evaluate on the next tick, and the warning
     // flags drop so the new thresholds fire again at the right moments.
+    // A running break is NOT retimed: its end was fixed when it started, so
+    // the persisted state and the live break can never disagree.
     public void UpdateConfig(AppConfig config)
     {
         _config = config;
@@ -103,12 +122,12 @@ public class TimerManager
         // desk typed or moved the mouse for the full threshold (300 s).
         if (_excludeIdleTime && ActivityMonitor.GetSystemIdleTime().TotalSeconds >= 300)
         {
-            _usageStartTime = DateTime.UtcNow - _lastUsageElapsed;
+            _usageStartTime = DateTime.UtcNow - TimeSpan.FromSeconds(_usageAccumSec);
             return;
         }
 
         var elapsed = DateTime.UtcNow - _usageStartTime;
-        _lastUsageElapsed = elapsed;
+        _usageAccumSec = elapsed.TotalSeconds;
         var totalTime = TimeSpan.FromMinutes(_config.UsageDurationMinutes);
         _remainingUsage = totalTime - elapsed;
 
@@ -119,10 +138,16 @@ public class TimerManager
             return;
         }
 
+        // Wall-clock progress is what survives a pull-the-plug; write it every
+        // 10 s so an unscheduled power-off loses at most one interval.
+        if ((DateTime.UtcNow - _lastStateSave).TotalSeconds >= 10)
+        {
+            SaveState();
+        }
+
         if (_config.NotificationsEnabled)
         {
             var remainingMinutes = (int)Math.Ceiling(_remainingUsage.TotalMinutes);
-
             if (!_warning5Sent && remainingMinutes <= _config.NotificationWarningMinutes && remainingMinutes > _config.NotificationUrgentMinutes)
             {
                 _warning5Sent = true;
@@ -141,46 +166,102 @@ public class TimerManager
         }
     }
 
-    private void StartBreak()
+    private void StartBreak(string cause = GuardianState.CauseUsage)
     {
         _isOnBreak = true;
         _breakStartTime = DateTime.UtcNow;
+        _breakCause = cause;
+        // The end is fixed when the break starts: the persisted state and an
+        // in-flight break must agree even if BreakDurationMinutes is edited
+        // mid-break.
+        _breakEndUtc = _breakStartTime.Value + TimeSpan.FromMinutes(_config.BreakDurationMinutes);
         _warning5Sent = false;
         _warning1Sent = false;
 
         _usageTimer?.Dispose();
-
         _breakTimer = new System.Threading.Timer(OnBreakTick, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
 
+        // A power cut right after the lock must not lose the break.
+        SaveState();
+
         OnUsageTimeReached?.Invoke();
+    }
+
+    // Re-arm a break that was already running when the machine went down
+    // (PLAN.md T1). Deliberately does NOT fire OnUsageTimeReached: the caller
+    // performs the re-lock itself, with the remaining time it already knows.
+    public void ResumeBreak(DateTime startUtc, DateTime endUtc, string cause)
+    {
+        _isOnBreak = true;
+        _breakStartTime = startUtc;
+        _breakEndUtc = endUtc;
+        _breakCause = cause;
+        _warning5Sent = false;
+        _warning1Sent = false;
+
+        _usageTimer?.Dispose();
+        _breakTimer = new System.Threading.Timer(OnBreakTick, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+
+        _logger?.LogInformation("TimerManager resumed break, {Sec}s remaining.",
+            (int)Math.Max(0, (endUtc - DateTime.UtcNow).TotalSeconds));
+        SaveState();
     }
 
     private void OnBreakTick(object? state)
     {
         if (!_isOnBreak || _breakStartTime == null) return;
 
-        var elapsed = DateTime.UtcNow - _breakStartTime.Value;
-        var breakTime = TimeSpan.FromMinutes(_config.BreakDurationMinutes);
-        _remainingBreak = breakTime - elapsed;
+        _remainingBreak = _breakEndUtc - DateTime.UtcNow;
 
         if (_remainingBreak.TotalSeconds <= 0)
         {
             _logger?.LogInformation("Break time expired. Resuming usage.");
             EndBreak();
-            return;
         }
     }
 
     private void EndBreak()
     {
+        var startUtc = _breakStartTime ?? DateTime.UtcNow;
+        var endUtc = DateTime.UtcNow;
+
         _isOnBreak = false;
         _breakStartTime = null;
+        _usageAccumSec = 0;
         _usageStartTime = DateTime.UtcNow;
 
         _breakTimer?.Dispose();
-
         _usageTimer = new System.Threading.Timer(OnUsageTick, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
 
+        // Durable "required breaks" record (PLAN.md T1): one line per break.
+        GuardianState.AppendBreak(startUtc, endUtc, _breakCause, _stateDir);
+        // Fresh budget, no break on file.
+        SaveState();
+
         OnBreakTimeReached?.Invoke();
+    }
+
+    // Persisted wall-clock state. Must never throw and never break a timer:
+    // both layers swallow failures (GuardianState.Save does too, this is
+    // belt-and-braces for the state construction itself).
+    private void SaveState()
+    {
+        try
+        {
+            var state = new GuardianState
+            {
+                UsageAccumulatedSec = Math.Round(_usageAccumSec, 1),
+                OnBreak = _isOnBreak,
+                BreakStartUtc = _breakStartTime,
+                BreakEndUtc = _isOnBreak ? _breakEndUtc : null,
+                Cause = _breakCause
+            };
+            state.Save(_stateDir);
+            _lastStateSave = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Failed to persist timer state.");
+        }
     }
 }

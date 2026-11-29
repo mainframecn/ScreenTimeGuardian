@@ -254,3 +254,115 @@ met. (Git init in Stage 0 makes every later stage recoverable.)
 - Kernel-level anti-bypass (README already states the honest limits).
 - Daily budgets / schedules / per-app limits — new features, after the core
   is trustworthy.
+
+---
+
+## 6. New work items (logged 2026-11-18) — DESIGN ONLY, nothing executed yet
+
+Two items from the parent. Both are designs to be staged into the plan above;
+no code has been written for either. Each gets its own acceptance gate before
+implementation starts.
+
+### T1 — Robust break-state memory (survives shutdown without trapping the machine)
+
+**STATUS: IMPLEMENTED 2026-11-29.** Landed as designed (`GuardianState` in
+Shared, reconciliation in `Worker`, persistence in `TimerManager`, `--seconds`
+resume path in LockScreen) with these notes:
+- `state.json` is written camelCase (the schema below) and read
+  case-insensitively; saves are atomic and every 10 s + on each transition.
+- Manual/remote locks (`Worker` `LOCK_SCREEN_CMD`) are **not** persisted yet —
+  a reboot mid-manual-lock is still a bypass; overlay supervision on
+  unexpected exit mid-break (§D) is likewise still open.
+- Tests: `src/ScreenTimeGuardian.Tests` (18, run in CI) + console e2e on
+  2026-11-29: reboot mid-break re-locked with the exact remaining seconds
+  (19 s), reboot after break end did NOT lock, corrupt `state.json` logged
+  loudly and booted to a fresh budget, `breaks.jsonl` gained one line.
+
+**Reported symptom:** a computer that boots and goes straight to the lock
+screen, suspected stale state from a previous timeout moment. Root cause is not
+yet confirmed on the affected machine — first step is reading its `guardian.log`
+around boot + checking for leftover `ipc/STG_CMD_*LOCK*` files and the watchdog
+task. Do NOT assume; get evidence (debug-before-redeploy gate).
+
+**Why it happens class-wise:** today there is *no* persisted timer state, so a
+reboot either silently resets the budget (bypass) or — if any lock marker / IPC
+file / short usage window survives — produces an unexplained immediate lock.
+Both are wrong. We need explicit, validated, wall-clock break memory.
+
+**Design:**
+1. **State file** `%ProgramData%\ScreenTimeGuardian\state.json`, ACL'd to the
+   same SYSTEM+Administrators lockdown as `config.json` (SID grants). Schema:
+   ```json
+   { "schema": 1,
+     "machineId": "<stable id>",
+     "usageAccumulatedSec": 1234,
+     "onBreak": true,
+     "breakStartUtc": "2026-11-18T09:15:00Z",
+     "breakEndUtc":   "2026-11-18T09:30:00Z",
+     "lastSavedUtc":  "2026-11-18T09:17:02Z" }
+   ```
+   Wall-clock UTC is persisted (monotonic clocks do not survive reboot); the
+   in-run elapsed still uses a monotonic source per A3.
+2. **Atomic + validated writes:** temp file + `File.Replace` (B4 pattern). On
+   load: parse → validate schema + sanity (`breakEndUtc >= breakStartUtc`,
+   `now` not more than 5 min *before* `lastSavedUtc`). Any failure ⇒ treat as
+   NO-STATE, log loudly, and fall back to fresh budget. **Corrupt state must
+   never trap the machine** — this is the invariant that fixes the boot-lock.
+3. **Startup reconciliation (the actual memory logic):**
+   - `onBreak && breakEndUtc > now` → resume: re-apply protection + re-lock,
+     remaining = `breakEndUtc - now`. Closes the reboot-mid-break bypass.
+   - `onBreak && breakEndUtc <= now` → break already elapsed while off: clear
+     stale protection, start a fresh usage window. Do NOT lock.
+   - `!onBreak` → restore `usageAccumulatedSec`, continue counting. A reboot no
+     longer mints a full new budget (closes the reboot-mid-usage bypass).
+4. **Break history log** `%ProgramData%\...\breaks.jsonl` — append-only, one
+   line per break: `{startUtc, endUtc, cause: usage|manual|remote, durationSec}`.
+   This is the durable "date/time of required breaks" record and feeds T2's
+   status/history view. Never truncated by normal operation; capped by size with
+   oldest-first rollover only if a parent enables it.
+
+**Gate:** scripted tests — reboot mid-break re-locks for the correct remaining
+seconds; reboot after break-end does NOT lock; corrupt `state.json` boots to a
+fresh budget and logs loudly; `breaks.jsonl` gains one line per real break.
+
+### T2 — Remote control & status hub (server/client)
+
+**Goal:** a central point that can remotely lock/unlock any STG client and see
+each client's live status + break history, without the parent sitting at each
+machine. Design only.
+
+**Shape (recommended): outbound-only hub-and-spoke.**
+- **Hub** = a small .NET service on the parent's machine (or NAS). Holds a
+  client registry + an audit/history store. Exposes an authenticated API.
+- **Clients** = existing STG services, each given a per-client token. They
+  connect OUTBOUND to the hub (HTTPS long-poll or gRPC stream) so no inbound
+  firewall hole is opened on the child's machine and it works behind NAT.
+- **Command set** reuses the existing IPC vocabulary so enforcement logic is
+  unchanged: `LOCK`, `UNLOCK`, `STATUS_QUERY`, later `CONFIG_PUSH`. The hub does
+  not reimplement locking — it tells the client service to run the same
+  `LockController`/`TimerManager` path a local PIN unlock already uses. Commands
+  are signed; the client verifies before acting (reuse the one-shot grant
+  pattern, never a standing credential).
+- **Status/history:** each client already writes `guardian.log` and will write
+  `breaks.jsonl` (T1). The hub aggregates: last-seen timestamp, current state
+  (usage remaining / on-break / offline), recent breaks, service health. Clients
+  not heard from within N minutes are flagged **offline**, not assumed unlocked.
+
+**Why outbound-only:** the child machines are the ones we must keep locked down;
+opening an inbound listener there is a new bypass surface. Outbound polling keeps
+the existing ACL/lockdown story intact and matches how the app already reaches
+out (it has zero inbound listeners today).
+
+**Security invariants:** per-client token + TLS; every remote action appended to
+an audit log with timestamp + operator + client; a hub outage must degrade to
+"client enforces its local schedule" — never to "client unlocks". Remote unlock
+is an explicit, logged parent action, not a heartbeat.
+
+**Phasing (each gated):** (1) status-only read channel first — safe, proves the
+transport and history aggregation; (2) remote LOCK/UNLOCK with audit once reads
+are trusted; (3) config push last. Do not build unlock before the status path is
+demonstrably reliable on a real second machine.
+
+**Gate:** from the hub, lock a second machine and observe the overlay appear;
+unlock it and observe release + an audit line; kill the hub mid-break and confirm
+the client still enforces its local break to the end.
