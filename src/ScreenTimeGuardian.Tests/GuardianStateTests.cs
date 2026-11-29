@@ -153,6 +153,83 @@ public class GuardianStateTests : IDisposable
     }
 
     [Fact]
+    public void BootAtOrAfterUsageDeadlineStartsFresh_NoImmediateLock()
+    {
+        // The user's exact case: window started 14:00, 30-min limit -> due
+        // 14:30 on a specific date. Booting at 14:30 or later must NOT lock.
+        var deadline = new DateTime(2026, 11, 18, 14, 30, 0, DateTimeKind.Utc);
+        var state = FreshState();
+        state.OnBreak = false;
+        state.BreakStartUtc = null;
+        state.BreakEndUtc = null;
+        state.UsageAccumulatedSec = 1800; // old code restored this and locked in ~0s
+        state.UsageEndUtc = deadline;
+
+        foreach (var boot in new[]
+        {
+            deadline,
+            deadline.AddSeconds(1),
+            deadline.AddHours(2),           // same day, later
+            deadline.AddDays(1),            // next day
+            deadline.AddMonths(1)           // different month/year
+        })
+        {
+            var plan = GuardianState.PlanStartup(state, boot);
+            Assert.Equal(StartupAction.FreshBudgetAfterElapsedUsage, plan.Action);
+            Assert.Equal(TimeSpan.Zero, plan.Value);
+        }
+    }
+
+    [Fact]
+    public void BootBeforeDeadlineRestoresOnlyRealWallClockRemainder()
+    {
+        // Machine was on at 14:00, off until 14:20, deadline 14:30: restore
+        // 10 minutes, not a fresh 30 and not the stale 25-minute charge.
+        var now = new DateTime(2026, 11, 18, 14, 20, 0, DateTimeKind.Utc);
+        var state = FreshState();
+        state.OnBreak = false;
+        state.BreakStartUtc = null;
+        state.BreakEndUtc = null;
+        state.UsageAccumulatedSec = 1500; // stale: from before the power cut
+        state.UsageEndUtc = now.AddMinutes(10);
+
+        var plan = GuardianState.PlanStartup(state, now);
+        Assert.Equal(StartupAction.RestoreUsageUntilDeadline, plan.Action);
+        Assert.InRange(plan.Value.TotalSeconds, 590, 610);
+    }
+
+    [Fact]
+    public void UsageDeadlineRoundTripsWithFullDate()
+    {
+        var state = FreshState();
+        state.OnBreak = false;
+        state.BreakStartUtc = null;
+        state.BreakEndUtc = null;
+        state.UsageEndUtc = new DateTime(2026, 11, 18, 14, 30, 45, DateTimeKind.Utc);
+        state.Save(_dir);
+
+        var loaded = GuardianState.Load(_dir);
+        Assert.NotNull(loaded);
+        Assert.Equal(state.UsageEndUtc, loaded!.UsageEndUtc);
+        Assert.Equal(2026, loaded.UsageEndUtc!.Value.Year);
+        Assert.Equal(11, loaded.UsageEndUtc.Value.Month);
+        Assert.Equal(18, loaded.UsageEndUtc.Value.Day);
+    }
+
+    [Fact]
+    public void AbsurdUsageDeadlineIsIgnored()
+    {
+        var state = FreshState();
+        state.OnBreak = false;
+        state.BreakStartUtc = null;
+        state.BreakEndUtc = null;
+        state.UsageEndUtc = DateTime.UtcNow.AddDays(30);
+        state.Save(_dir);
+
+        Assert.Null(GuardianState.Load(_dir));
+    }
+
+    [Fact]
     public void PlanStartupRestoresAccumulatedUsage()
     {
         var now = DateTime.UtcNow;
@@ -161,6 +238,8 @@ public class GuardianStateTests : IDisposable
         state.BreakStartUtc = null;
         state.BreakEndUtc = null;
         state.UsageAccumulatedSec = 800;
+        // No UsageEndUtc: legacy state from an older build.
+        state.UsageEndUtc = null;
 
         var plan = GuardianState.PlanStartup(state, now);
         Assert.Equal(StartupAction.RestoreUsage, plan.Action);
