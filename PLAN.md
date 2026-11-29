@@ -270,13 +270,16 @@ Shared, reconciliation in `Worker`, persistence in `TimerManager`, `--seconds`
 resume path in LockScreen) with these notes:
 - `state.json` is written camelCase (the schema below) and read
   case-insensitively; saves are atomic and every 10 s + on each transition.
-- Manual/remote locks (`Worker` `LOCK_SCREEN_CMD`) are **not** persisted yet —
-  a reboot mid-manual-lock is still a bypass; overlay supervision on
-  unexpected exit mid-break (§D) is likewise still open.
-- Tests: `src/ScreenTimeGuardian.Tests` (18, run in CI) + console e2e on
+- Manual locks (`Worker` `LOCK_SCREEN_CMD` — the Config utility's Lock-now
+  button) ARE persisted since the second update: they start a real `cause:
+  "manual"` break sharing the same clock and state, so a reboot mid-manual-lock
+  re-locks too, and a parent unlock cut short still writes its history line.
+  Overlay supervision on unexpected exit mid-break (§D) is still open.
+- Tests: `src/ScreenTimeGuardian.Tests` (20, run in CI) + console e2e on
   2026-11-29: reboot mid-break re-locked with the exact remaining seconds
   (19 s), reboot after break end did NOT lock, corrupt `state.json` logged
-  loudly and booted to a fresh budget, `breaks.jsonl` gained one line.
+  loudly and booted to a fresh budget, `breaks.jsonl` gained one line, and a
+  manual `STG_LOCK` survived a simulated power cycle (898 s remaining).
 
 **Reported symptom:** a computer that boots and goes straight to the lock
 screen, suspected stale state from a previous timeout moment. Root cause is not

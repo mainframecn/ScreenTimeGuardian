@@ -94,6 +94,12 @@ public class TimerManager
     public void ResetTimers(bool excludeIdleTime = true)
     {
         _logger?.LogInformation("Timers reset by parent override.");
+        if (_isOnBreak && _breakStartTime != null)
+        {
+            // The parent unlock cut the break short, but the break happened:
+            // it gets its history line (start -> now) before the state resets.
+            GuardianState.AppendBreak(_breakStartTime.Value, DateTime.UtcNow, _breakCause, _stateDir);
+        }
         Stop();
         Start(_config, excludeIdleTime);
     }
@@ -166,8 +172,19 @@ public class TimerManager
         }
     }
 
-    private void StartBreak(string cause = GuardianState.CauseUsage)
+    // Usage expiry and manual STG_LOCK (Config utility button, remote hub
+    // later) both start breaks here so they share ONE clock and ONE persisted
+    // state: a reboot mid-break then re-locks for both (PLAN.md T1). A second
+    // request while a break runs is ignored - it would silently extend the
+    // current break.
+    public void StartBreak(string cause = GuardianState.CauseUsage)
     {
+        if (_isOnBreak)
+        {
+            _logger?.LogWarning("Break already running; ignoring break request ({Cause}).", cause);
+            return;
+        }
+
         _isOnBreak = true;
         _breakStartTime = DateTime.UtcNow;
         _breakCause = cause;
