@@ -30,6 +30,7 @@ if not exist "%OUT%\files\ScreenTimeGuardian.LockScreen.exe" goto :fail
 if not exist "%OUT%\files\ScreenTimeGuardian.Config.exe" goto :fail
 
 copy /Y installer\install.bat "%OUT%\" >nul
+copy /Y installer\uninstall.bat "%OUT%\" >nul
 copy /Y installer\INSTALL.txt "%OUT%\" >nul
 
 echo [4/4] Zipping...
