@@ -108,13 +108,24 @@ public class TimerManager
     // place. Usage charged so far is preserved (elapsed derives from
     // _usageStartTime), totals re-evaluate on the next tick, and the warning
     // flags drop so the new thresholds fire again at the right moments.
-    // A running break is NOT retimed: its end was fixed when it started, so
-    // the persisted state and the live break can never disagree.
+    // A changed break duration retimes a RUNNING break too: the parent changes
+    // the timeout to affect what is happening right now, not only future
+    // breaks. The end is recomputed from the fixed break start and persisted
+    // at once, so live and saved state still cannot disagree.
     public void UpdateConfig(AppConfig config)
     {
+        var oldBreakMinutes = _config.BreakDurationMinutes;
         _config = config;
         _warning5Sent = false;
         _warning1Sent = false;
+
+        if (_isOnBreak && _breakStartTime != null && config.BreakDurationMinutes != oldBreakMinutes)
+        {
+            _breakEndUtc = _breakStartTime.Value + TimeSpan.FromMinutes(config.BreakDurationMinutes);
+            SaveState();
+            _logger?.LogInformation("Running break retimed to {Minutes} min.", config.BreakDurationMinutes);
+        }
+
         _logger?.LogInformation("Config reloaded. Usage limit: {Minutes} min, break: {Break} min",
             config.UsageDurationMinutes, config.BreakDurationMinutes);
     }

@@ -12,6 +12,18 @@ public partial class MainWindow : Window
         // which config file is being read on this machine.
         Title = $"ScreenTime Guardian - settings ({AppConfig.GetConfigPath()})";
         LoadSettings();
+
+        // Parent at the machine: tell the service to stop the lock screen and
+        // stand down. Timers keep running - no fresh budget, and a reboot
+        // mid-break still re-locks. Harmless when nothing is locked.
+        try
+        {
+            IpcMessages.SendCommand(IpcMessages.PARENT_RELEASE_CMD);
+        }
+        catch
+        {
+            // The utility must work even if the IPC queue is unavailable.
+        }
     }
 
     private void LoadSettings()
@@ -98,6 +110,7 @@ public partial class MainWindow : Window
         try
         {
             IpcMessages.SendCommand(IpcMessages.RELOAD_CONFIG_CMD);
+            IpcMessages.SendCommand(IpcMessages.PARENT_RELEASE_CMD);
             ShowStatus("Settings saved and applied.", false);
         }
         catch

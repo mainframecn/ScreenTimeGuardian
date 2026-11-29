@@ -12,6 +12,10 @@ public static class IpcMessages
     // Parent saved new settings: the service re-reads config.json and adopts
     // the limits without a restart (a restart would reset the usage day).
     public const string RELOAD_CONFIG_CMD = "STG_RELOAD";
+    // Parent opened or saved the Config utility: stop the lock screen and
+    // stand down. Timers/state are deliberately NOT reset - a fresh budget
+    // must not be minted and a reboot mid-break still re-locks.
+    public const string PARENT_RELEASE_CMD = "STG_PARENT_RELEASE";
 
     // PIN handoff: the overlay must never receive the parent PIN on its
     // command line (visible in process listings). It drops a request marker;
@@ -35,7 +39,7 @@ public static class IpcMessages
     }
 
     // The commands the service knows how to act on. STATUS_* are not dispatched.
-    private static readonly string[] DispatchedCommands = [LOCK_SCREEN_CMD, UNLOCK_SCREEN_CMD, PIN_REQUEST, RELOAD_CONFIG_CMD];
+    private static readonly string[] DispatchedCommands = [LOCK_SCREEN_CMD, UNLOCK_SCREEN_CMD, PIN_REQUEST, RELOAD_CONFIG_CMD, PARENT_RELEASE_CMD];
 
     public static void SendCommand(string command)
     {

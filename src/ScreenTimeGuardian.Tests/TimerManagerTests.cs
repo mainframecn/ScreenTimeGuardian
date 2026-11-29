@@ -136,6 +136,33 @@ public class TimerManagerTests : IDisposable
     }
 
     [Fact]
+    public void ShorterBreakDurationRetimesTheRunningBreak()
+    {
+        var tm = new TimerManager(null, _dir);
+        try
+        {
+            tm.Start(new AppConfig { UsageDurationMinutes = 30, BreakDurationMinutes = 15 },
+                excludeIdleTime: false);
+            tm.StartBreak(GuardianState.CauseManual);
+
+            // Parent shortens the break while it runs: the timeout must apply
+            // to what is on screen NOW, not only to future breaks.
+            tm.UpdateConfig(new AppConfig { UsageDurationMinutes = 30, BreakDurationMinutes = 1 });
+
+            var state = GuardianState.Load(_dir);
+            Assert.NotNull(state);
+            Assert.True(state!.OnBreak);
+            var expected = state.BreakStartUtc!.Value.AddMinutes(1);
+            Assert.True(Math.Abs((state.BreakEndUtc!.Value - expected).TotalSeconds) < 5,
+                $"breakEndUtc {state.BreakEndUtc:O} not retimed to breakStart+1min");
+        }
+        finally
+        {
+            tm.Stop();
+        }
+    }
+
+    [Fact]
     public async Task UsageExpiryPersistsTheBreakBeforeTheEvent()
     {
         var tm = new TimerManager(null, _dir);
