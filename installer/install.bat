@@ -102,8 +102,8 @@ if exist "%ProgramFiles%\ScreenTimeGuardian" (
     dir /b "%ProgramFiles%\ScreenTimeGuardian"
     echo.
     echo A ScreenTimeGuardian process is still holding these files. Close any
-    echo open ScreenTimeGuardian window (the lock screen counts), then re-run
-    echo this installer - it now stops those processes itself.
+    echo open ScreenTimeGuardian window, the lock screen counts too, then
+    echo re-run this installer - it now stops those processes itself.
     pause
     exit /b 1
 )
@@ -153,8 +153,10 @@ mkdir "%ProgramData%\ScreenTimeGuardian" 2>nul
 icacls "%ProgramData%\ScreenTimeGuardian" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /t
 if %errorlevel% neq 0 goto :acl_fail
 :: Verify it took: no inherited ACE may remain on the root (locale-independent
-:: check - the (I) flag is a literal, unlike account names).
-for /f "delims=" %%A in ('icacls "%ProgramData%\ScreenTimeGuardian" ^| find /c "(I)"') do set "acl_inherited=%%A"
+:: check - the (I) flag is a literal, unlike account names). find.exe is called
+:: by absolute path: a machine with unix tools (Git usr\bin) earlier on PATH
+:: resolves bare "find" to GNU find, which silently breaks this check.
+for /f "delims=" %%A in ('icacls "%ProgramData%\ScreenTimeGuardian" ^| "%SystemRoot%\System32\find.exe" /c "(I)"') do set "acl_inherited=%%A"
 if not "%acl_inherited%"=="0" goto :acl_fail
 echo      Settings folder locked to SYSTEM + Administrators only.
 goto :acl_ok
