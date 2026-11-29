@@ -79,6 +79,90 @@ public class TimerManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task ManualBreakIsPersistedWithItsCause()
+    {
+        var tm = new TimerManager(null, _dir);
+        try
+        {
+            var locked = new TaskCompletionSource();
+            tm.OnUsageTimeReached += () => locked.TrySetResult();
+
+            tm.Start(new AppConfig { UsageDurationMinutes = 30, BreakDurationMinutes = 1 },
+                excludeIdleTime: false);
+            tm.StartBreak(GuardianState.CauseManual); // STG_LOCK: the Config utility button
+            await Task.WhenAny(locked.Task, Task.Delay(5000));
+
+            var state = GuardianState.Load(_dir);
+            Assert.NotNull(state);
+            Assert.True(state!.OnBreak);
+            Assert.Equal(GuardianState.CauseManual, state.Cause);
+
+            // A second STG_LOCK while the break runs must NOT extend it.
+            var endBefore = state.BreakEndUtc;
+            tm.StartBreak(GuardianState.CauseManual);
+            var after = GuardianState.Load(_dir);
+            Assert.Equal(endBefore, after!.BreakEndUtc);
+        }
+        finally
+        {
+            tm.Stop();
+        }
+    }
+
+    [Fact]
+    public void ParentUnlockMidBreakWritesHistoryLine()
+    {
+        var tm = new TimerManager(null, _dir);
+        try
+        {
+            tm.Start(new AppConfig { UsageDurationMinutes = 30, BreakDurationMinutes = 15 },
+                excludeIdleTime: false);
+            tm.StartBreak(GuardianState.CauseManual);
+            tm.ResetTimers(excludeIdleTime: false); // parent unlock, break cut short
+
+            // The interrupted break still happened: one line, actual duration.
+            var lines = File.ReadAllLines(GuardianState.BreaksPath(_dir));
+            Assert.Single(lines);
+            Assert.Contains("manual", lines[0]);
+
+            var state = GuardianState.Load(_dir);
+            Assert.NotNull(state);
+            Assert.False(state!.OnBreak);
+        }
+        finally
+        {
+            tm.Stop();
+        }
+    }
+
+    [Fact]
+    public void ShorterBreakDurationRetimesTheRunningBreak()
+    {
+        var tm = new TimerManager(null, _dir);
+        try
+        {
+            tm.Start(new AppConfig { UsageDurationMinutes = 30, BreakDurationMinutes = 15 },
+                excludeIdleTime: false);
+            tm.StartBreak(GuardianState.CauseManual);
+
+            // Parent shortens the break while it runs: the timeout must apply
+            // to what is on screen NOW, not only to future breaks.
+            tm.UpdateConfig(new AppConfig { UsageDurationMinutes = 30, BreakDurationMinutes = 1 });
+
+            var state = GuardianState.Load(_dir);
+            Assert.NotNull(state);
+            Assert.True(state!.OnBreak);
+            var expected = state.BreakStartUtc!.Value.AddMinutes(1);
+            Assert.True(Math.Abs((state.BreakEndUtc!.Value - expected).TotalSeconds) < 5,
+                $"breakEndUtc {state.BreakEndUtc:O} not retimed to breakStart+1min");
+        }
+        finally
+        {
+            tm.Stop();
+        }
+    }
+
+    [Fact]
     public async Task UsageExpiryPersistsTheBreakBeforeTheEvent()
     {
         var tm = new TimerManager(null, _dir);

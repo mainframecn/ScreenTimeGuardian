@@ -83,14 +83,34 @@ echo [2/6] Replacing installation directory...
 :: and a publish that collides with a mid-copy restart leaves files locked (MSB3021)
 :: or the install half-replaced. Watchdog is re-created at step [4/6].
 schtasks /delete /tn "ScreenTimeGuardianWatchdog" /f >nul 2>&1
+:: Kill every ScreenTimeGuardian process FIRST. The lock screen and Config
+:: window are separate processes that survive "net stop", and a live process
+:: holds its exe + the shared DLLs - which made rmdir and copy fail SILENTLY
+:: and left a half-upgraded install behind (stale Config.exe = settings save
+:: denied, stale Service.exe = the app keeps enforcing after 'removal').
+taskkill /IM ScreenTimeGuardian.LockScreen.exe /F >nul 2>&1
+taskkill /IM ScreenTimeGuardian.Config.exe /F >nul 2>&1
+taskkill /IM ScreenTimeGuardian.Service.exe /F >nul 2>&1
 if exist "%ProgramFiles%\ScreenTimeGuardian" (
     net stop ScreenTimeGuardian >nul 2>&1
+    taskkill /IM ScreenTimeGuardian.Service.exe /F >nul 2>&1
     rmdir /s /q "%ProgramFiles%\ScreenTimeGuardian"
 )
+if exist "%ProgramFiles%\ScreenTimeGuardian" (
+    echo.
+    echo ERROR: could not remove the old installation folder. Still in it:
+    dir /b "%ProgramFiles%\ScreenTimeGuardian"
+    echo.
+    echo A ScreenTimeGuardian process is still holding these files. Close any
+    echo open ScreenTimeGuardian window (the lock screen counts), then re-run
+    echo this installer - it now stops those processes itself.
+    pause
+    exit /b 1
+)
 mkdir "%ProgramFiles%\ScreenTimeGuardian" 2>nul
-copy /Y "%SRC1%\*" "%ProgramFiles%\ScreenTimeGuardian\" >nul
-copy /Y "%SRC2%\*" "%ProgramFiles%\ScreenTimeGuardian\" >nul
-copy /Y "%SRC3%\*" "%ProgramFiles%\ScreenTimeGuardian\" >nul
+copy /Y "%SRC1%\*" "%ProgramFiles%\ScreenTimeGuardian\" >nul || goto :copy_fail
+copy /Y "%SRC2%\*" "%ProgramFiles%\ScreenTimeGuardian\" >nul || goto :copy_fail
+copy /Y "%SRC3%\*" "%ProgramFiles%\ScreenTimeGuardian\" >nul || goto :copy_fail
 
 if not exist "%ProgramFiles%\ScreenTimeGuardian\ScreenTimeGuardian.Service.exe" (
     echo ERROR: service executable missing after copy. Nothing further is installed.
@@ -99,6 +119,11 @@ if not exist "%ProgramFiles%\ScreenTimeGuardian\ScreenTimeGuardian.Service.exe" 
 )
 if not exist "%ProgramFiles%\ScreenTimeGuardian\ScreenTimeGuardian.LockScreen.exe" (
     echo ERROR: lock screen executable missing after copy. Nothing further is installed.
+    pause
+    exit /b 1
+)
+if not exist "%ProgramFiles%\ScreenTimeGuardian\ScreenTimeGuardian.Config.exe" (
+    echo ERROR: config executable missing after copy. Nothing further is installed.
     pause
     exit /b 1
 )
@@ -162,13 +187,13 @@ if errorlevel 1 (
     goto :askpin
 )
 set "STGPIN=%PARENT_PIN%"
-powershell -NoProfile -Command "Set-Content -Path \"$env:ProgramData\ScreenTimeGuardian\config.json\" -Value ('{\"UsageDurationMinutes\": 30, \"BreakDurationMinutes\": 15, \"ParentPin\": \"' + $env:STGPIN + '\", \"NotificationsEnabled\": true, \"NotificationWarningMinutes\": 5, \"NotificationUrgentMinutes\": 1}')"
+powershell -NoProfile -Command "Set-Content -Path \"$env:ProgramData\ScreenTimeGuardian\config.json\" -Value ('{\"UsageDurationMinutes\": 30, \"BreakDurationMinutes\": 30, \"ParentPin\": \"' + $env:STGPIN + '\", \"NotificationsEnabled\": true, \"NotificationWarningMinutes\": 5, \"NotificationUrgentMinutes\": 1}')"
 if not exist "%ProgramData%\ScreenTimeGuardian\config.json" (
     echo ERROR: could not create %ProgramData%\ScreenTimeGuardian\config.json.
     pause
     exit /b 1
 )
-echo      Settings created: 30 min usage, 15 min break, warnings at 5 and 1 min.
+echo      Settings created: 30 min usage, 30 min break, warnings at 5 and 1 min.
 echo      Change them any time in the Config app.
 :pin_ok
 
@@ -187,3 +212,11 @@ echo  parent PIN and usage duration!
 echo ============================================
 echo.
 pause
+goto :eof
+
+:copy_fail
+echo.
+echo ERROR: copying the program files failed. The old installation was
+echo removed but the new one is incomplete - re-run this installer.
+pause
+exit /b 1

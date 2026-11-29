@@ -149,9 +149,24 @@ public class Worker : BackgroundService
                 }
                 else if (command == IpcMessages.LOCK_SCREEN_CMD)
                 {
+                    // Manual lock (Config utility "Lock now" button today, the
+                    // remote hub later): a real break through TimerManager, so
+                    // it shares the usage break's clock and persisted state -
+                    // a reboot mid-lock re-locks instead of bypassing it.
                     _logger.LogInformation("Manual lock triggered.");
-                    _processGuardian.StartProtection();
-                    _lockController.Lock(config);
+                    _timerManager.StartBreak(GuardianState.CauseManual);
+                }
+                else if (command == IpcMessages.PARENT_RELEASE_CMD)
+                {
+                    // The parent opened/saved the Config utility: they are at
+                    // the machine. Stop the lock screen and the protection now,
+                    // but keep the timers and persisted state running - no
+                    // fresh budget is minted, and a reboot mid-break re-locks.
+                    // (Future overlay supervision must respect this release.)
+                    _logger.LogInformation("Parent release requested (config utility).");
+                    NotificationManager.CancelCards();
+                    _processGuardian.StopProtection();
+                    _lockController.Unlock();
                 }
                 else if (command == IpcMessages.RELOAD_CONFIG_CMD)
                 {

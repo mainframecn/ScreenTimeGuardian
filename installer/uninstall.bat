@@ -18,6 +18,12 @@ echo [1/5] Stopping service...
 :: Remove the watchdog first, otherwise it re-starts the service after we stop it.
 schtasks /delete /tn "ScreenTimeGuardianWatchdog" /f 2>nul
 net stop ScreenTimeGuardian 2>nul
+:: The lock screen and Config window are separate processes that SURVIVE
+:: service removal - killed here or their exe + DLLs stay locked and the
+:: folders below cannot be deleted (the app looks "still active").
+taskkill /IM ScreenTimeGuardian.Service.exe /F >nul 2>&1
+taskkill /IM ScreenTimeGuardian.LockScreen.exe /F >nul 2>&1
+taskkill /IM ScreenTimeGuardian.Config.exe /F >nul 2>&1
 
 echo [2/5] Removing service...
 sc delete ScreenTimeGuardian 2>nul
@@ -29,6 +35,18 @@ reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "ScreenTimeGu
 echo [4/5] Cleaning up files...
 rmdir /S /Q "%ProgramFiles%\ScreenTimeGuardian" 2>nul
 rmdir /S /Q "%ProgramData%\ScreenTimeGuardian" 2>nul
+:: Never trust the deletes silently: report what is actually left behind so a
+:: stuck file is named instead of "uninstall complete" hiding it.
+if exist "%ProgramFiles%\ScreenTimeGuardian" (
+    echo.
+    echo WARNING: could not fully remove %ProgramFiles%\ScreenTimeGuardian - still in it:
+    dir /b "%ProgramFiles%\ScreenTimeGuardian"
+)
+if exist "%ProgramData%\ScreenTimeGuardian" (
+    echo.
+    echo WARNING: could not fully remove %ProgramData%\ScreenTimeGuardian - still in it:
+    dir /b "%ProgramData%\ScreenTimeGuardian"
+)
 
 echo [5/5] Restoring policy...
 :: The service writes these under HKLM, because it runs as the LocalSystem account.

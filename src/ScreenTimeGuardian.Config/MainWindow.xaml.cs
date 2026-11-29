@@ -12,6 +12,18 @@ public partial class MainWindow : Window
         // which config file is being read on this machine.
         Title = $"ScreenTime Guardian - settings ({AppConfig.GetConfigPath()})";
         LoadSettings();
+
+        // Parent at the machine: tell the service to stop the lock screen and
+        // stand down. Timers keep running - no fresh budget, and a reboot
+        // mid-break still re-locks. Harmless when nothing is locked.
+        try
+        {
+            IpcMessages.SendCommand(IpcMessages.PARENT_RELEASE_CMD);
+        }
+        catch
+        {
+            // The utility must work even if the IPC queue is unavailable.
+        }
     }
 
     private void LoadSettings()
@@ -74,6 +86,21 @@ public partial class MainWindow : Window
         try
         {
             config.Save();
+
+            // Verify, don't assume: read the settings back and compare. A save
+            // that silently lands nowhere (stale exe, ACL, replaced file) must
+            // surface HERE with the real reason, not as "saved" + old limits.
+            var check = AppConfig.Load();
+            if (check.UsageDurationMinutes != usageMinutes ||
+                check.BreakDurationMinutes != breakMinutes ||
+                check.ParentPin != pin ||
+                check.NotificationsEnabled != (NotificationsCheckBox.IsChecked == true))
+            {
+                ShowStatus("Save did NOT stick - config.json still has the old settings. " +
+                    "Run ScreenTimeGuardian.Config.exe as administrator; if it already is, " +
+                    "re-run install.bat from the latest package.", true);
+                return;
+            }
         }
         catch (Exception firstError)
         {
@@ -86,7 +113,12 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                ShowStatus($"Save FAILED even with the service stopped: {ex.Message}", true);
+                // Access denied here means the process has no admin token: the
+                // settings folder is locked to SYSTEM + Administrators on
+                // purpose. Say what to do instead of just "denied".
+                ShowStatus($"Save FAILED: {ex.Message}. " +
+                    "Run ScreenTimeGuardian.Config.exe as administrator " +
+                    "(right-click it - the settings folder is protected on purpose).", true);
                 return;
             }
 
@@ -98,6 +130,7 @@ public partial class MainWindow : Window
         try
         {
             IpcMessages.SendCommand(IpcMessages.RELOAD_CONFIG_CMD);
+            IpcMessages.SendCommand(IpcMessages.PARENT_RELEASE_CMD);
             ShowStatus("Settings saved and applied.", false);
         }
         catch
