@@ -7,37 +7,58 @@ A Windows parental control application that forces kids to take breaks from comp
 - **Duration-based timer** - Allow X minutes of use, then force Y minute break
 - **Full screen lockdown** - Custom lock screen that blocks all input
 - **6-digit PIN** - Parent can unlock early with PIN
-- **Pre-break notifications** - Windows Toast warnings at 5 min and 1 min
-- **Anti-bypass** - Blocks Task Manager, Ctrl+Alt+Del, Alt+F4, Win key, shutdown menu
+- **Pre-break notifications** - On-screen countdown cards at the configured
+  warning thresholds (5 min and 1 min by default)
+- **Anti-bypass** - Task Manager and shutdown menu disabled during breaks; the
+  fullscreen overlay blocks Alt+F4, Ctrl+Alt+Del and Win-key escape combos
 - **Service-based** - Runs as Windows service, starts at boot
+- **Reboot-safe** - Wall-clock usage/break deadlines and break history are
+  persisted; a reboot mid-break resumes it, while a boot after the deadline
+  starts a fresh window instead of trapping the machine
+- **HA-ready design** - Home Assistant sync (status tile + remote lock/unlock of
+  PCs and Family Link tablets) is designed in `PLAN.md` T2a, not yet shipped
 
 ## Requirements
 
-- Windows 10 or 11
-- .NET 8.0 Runtime
-- Administrator privileges for installation
+- Windows 10 or 11 (x64)
+- Administrator account for installation
+- Nothing else for the release zip: it is self-contained (no .NET install needed)
+- Building from source requires the .NET 8 SDK
 
 ## Installation
 
-1. Download and install [.NET 8.0 Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) if not already installed
-2. Right-click `installer\install.bat` and select "Run as administrator"
-3. Run `ScreenTimeGuardian.Config.exe` to set your parent PIN and usage duration
+**Release zip (other machines):** extract the whole zip — keep `install.bat`
+and the `files\` folder together — then right-click `install.bat` -> **Run as
+administrator**. On a first install it asks for the 6-digit parent PIN and
+writes the settings before starting the service. Re-running the installer
+upgrades in place and keeps the existing PIN/settings.
+
+**From source:** run `installer\make-release.bat` to build the zip, or
+right-click `installer\install.bat` -> Run as administrator to build and install
+locally with the .NET 8 SDK.
+
+Then run `ScreenTimeGuardian.Config.exe` (it requests administrator approval)
+to change PIN, durations and notification thresholds.
 
 ## Configuration
 
-Open `ScreenTimeGuardian.Config.exe` to configure:
+Open `ScreenTimeGuardian.Config.exe` to configure. Settings live in
+`C:\ProgramData\ScreenTimeGuardian\config.json`; the window title shows the exact
+path, and a failed save now says why instead of silently doing nothing.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
 | Usage Duration | 30 min | How long the child can use the computer |
-| Break Duration | 30 min | How long the computer is locked |
-| Parent PIN | 123456 | 6-digit PIN to unlock early |
-| Notifications | Enabled | Show Toast warnings before lockout |
-| Warning Time | 5 min | When to show the warning notification |
+| Break Duration | 15 min | How long the computer is locked |
+| Parent PIN | set at install (built-in fallback: 123456) | 6-digit PIN to unlock early |
+| Notifications | Enabled | Show on-screen countdown cards before lockout |
+| Warning Time | 5 min | When to show the first warning card |
 
 ## Uninstallation
 
-Right-click `installer\uninstall.bat` and select "Run as administrator"
+Right-click `uninstall.bat` (release zip root) or `installer\uninstall.bat`
+(source tree) and select "Run as administrator". It stops/removes the service,
+watchdog task, Program Files and ProgramData folders.
 
 ## Project Structure
 
@@ -49,22 +70,37 @@ ScreenTimeGuardian/
 │   ├── ScreenTimeGuardian.LockScreen/   # Fullscreen lock overlay
 │   └── ScreenTimeGuardian.Config/       # Parent configuration UI
 ├── installer/
-│   ├── install.bat                      # Installation script
-│   ├── uninstall.bat                    # Uninstallation script
+│   ├── install.bat                      # Installation script (source tree)
+│   ├── uninstall.bat                    # Uninstall script
+│   ├── make-release.bat                 # Builds the self-contained release zip
+│   ├── INSTALL.txt                      # End-user instructions shipped in the zip
 │   └── dev-run.cmd                      # Publish + run the service in a console
+├── src/ScreenTimeGuardian.Tests/        # xUnit tests (26, run in CI)
+├── .github/workflows/ci.yml             # Build + test on windows-latest
+├── PLAN.md                              # Design, decisions and staged work
 └── README.md
 ```
 
 ## How It Works
 
-1. **Service** starts at boot and counts elapsed usage time; long absences are
-   excluded (idle beyond 5 minutes freezes the clock via LASTINPUTINFO), but
-   brief idle still counts so gamepad/movie sessions cannot mint free time
-2. After configured duration, Toast notification warns child
-3. At time limit, fullscreen lock overlay appears
-4. Child cannot use computer during break period
-5. Parent can enter 6-digit PIN to unlock early
-6. After break duration, computer unlocks automatically
+1. **Service** starts at boot. Usage windows are wall-clock aware: the state
+   file records the absolute deadline (with date) when the current window is
+   due to expire. A boot at or after that deadline starts a fresh window; a
+   boot mid-break resumes the real remaining time. In installed service mode
+   all active time counts (a session-0 service cannot see the child's idle
+   input); the >5 min idle-exclusion rule applies only to console/dev runs.
+2. At the configured warning thresholds, countdown cards appear on screen with
+   the real remaining time (these are windows from the lock-screen program, not
+   Windows Toast notifications).
+3. At the time limit, the fullscreen lock overlay appears on every display.
+4. The child cannot use the computer during the break. Task Manager and the
+   shutdown menu are disabled machine-wide only for that window.
+5. The parent can enter the 6-digit PIN to unlock early; the shortened break is
+   still written to `breaks.jsonl`.
+6. After the break duration, the computer unlocks automatically. Changing a
+   setting in Config applies to the running service without a reboot.
+7. Logs: `%ProgramData%\ScreenTimeGuardian\logs\guardian.log`; break history:
+   `%ProgramData%\ScreenTimeGuardian\breaks.jsonl`.
 
 ## Security Features
 
@@ -86,10 +122,10 @@ the signed-in child's desktop.
    through the Config app so a break starts quickly.
 2. Watch the desktop when the break begins. Does the lock window appear over the
    child's desktop, and does the countdown run down?
-3. Read the service log: Event Viewer, Application log, source
-   `ScreenTimeGuardian`. A line saying the lock screen "exited immediately with
-   code N" means the window never appeared, which points at Windows session
-   isolation rather than a bug in the timer.
+3. Read the log at `%ProgramData%\ScreenTimeGuardian\logs\guardian.log`. A line
+   saying the lock screen "exited immediately with code N" means the window
+   never appeared, which points at Windows session isolation rather than a bug
+   in the timer.
 4. A/B the same build in a console: stop the service, then run
    `installer\dev-run.cmd`, which publishes all three programs into one folder
    and starts the service in that console while you watch it. If the window
@@ -113,8 +149,12 @@ hide those dialogs are machine-wide for the duration of a break.
 - Both hives are read by Task Manager, but a service running as LocalSystem cannot see the signed-in user's HKCU, so the machine-level value is the one that works
 
 **Notifications not appearing:**
-- Ensure notifications are enabled in Config app
-- Check Windows notification settings
+- Ensure notifications/thresholds are enabled in the Config app
+- These are on-screen countdown cards (lock-screen program windows), not
+  Windows Notification Center toasts — there is nothing to enable in Windows
+  notification settings
+- Look in `guardian.log` for card launch lines, and check whether the warning
+  threshold is above the configured usage duration
 
 ## License
 
