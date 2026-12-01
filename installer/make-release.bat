@@ -32,6 +32,7 @@ if not exist "%OUT%\files\ScreenTimeGuardian.Config.exe" goto :fail
 copy /Y installer\install.bat "%OUT%\" >nul
 copy /Y installer\uninstall.bat "%OUT%\" >nul
 copy /Y installer\INSTALL.txt "%OUT%\" >nul
+copy /Y installer\HA_STATUS.txt "%OUT%\" >nul
 
 echo [4/4] Zipping...
 powershell -NoProfile -Command "Compress-Archive -Path '%OUT%\*' -DestinationPath '%OUT%.zip' -Force"

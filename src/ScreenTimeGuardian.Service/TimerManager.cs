@@ -35,6 +35,7 @@ public class TimerManager
     // For supervision relaunches: the real wall-clock remainder of the break,
     // computed fresh so a relaunched overlay always gets the true value.
     public TimeSpan BreakRemaining => _isOnBreak ? _breakEndUtc - DateTime.UtcNow : TimeSpan.Zero;
+    public DateTime? CurrentBreakEndUtc => _isOnBreak ? _breakEndUtc : null;
 
     private readonly ActivityMonitor _activityMonitor;
 

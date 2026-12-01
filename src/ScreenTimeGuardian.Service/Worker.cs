@@ -10,6 +10,12 @@ public class Worker : BackgroundService
     private readonly TimerManager _timerManager;
     private readonly LockController _lockController;
     private readonly ProcessGuardian _processGuardian;
+    private readonly HaStatusClient _haStatusClient;
+
+    // Status-only HA phase: fire-and-forget POSTs on real transitions plus a
+    // bounded heartbeat. Never awaited on the lock path - HA is informational.
+    private DateTime _lastStatusHeartbeat = DateTime.MinValue;
+    private int _statusInFlight;
 
     // Supervision (PLAN.md D): a break must have a lock screen on a real
     // desktop. At boot the service starts before any user session exists, so
@@ -25,6 +31,7 @@ public class Worker : BackgroundService
         _timerManager = new TimerManager(logger);
         _lockController = new LockController(logger);
         _processGuardian = new ProcessGuardian(logger);
+        _haStatusClient = new HaStatusClient(logger, new AppConfig());
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -32,6 +39,7 @@ public class Worker : BackgroundService
         _logger.LogInformation("ScreenTimeGuardian service starting...");
 
         var config = AppConfig.Load();
+        _haStatusClient.UpdateConfig(config);
         _logger.LogInformation("Config loaded: Usage={Usage}min, Break={Break}min",
             config.UsageDurationMinutes, config.BreakDurationMinutes);
 
@@ -54,6 +62,7 @@ public class Worker : BackgroundService
             _processGuardian.StartProtection();
             NotificationManager.ShowBreakStart(config.BreakDurationMinutes, _logger);
             _lockController.Lock(config);
+            ReportStatus("break_start");
         };
 
         _timerManager.OnBreakTimeReached += () =>
@@ -63,6 +72,7 @@ public class Worker : BackgroundService
             NotificationManager.CancelCards();
             _processGuardian.StopProtection();
             _lockController.Unlock();
+            ReportStatus("break_end");
         };
 
         _timerManager.OnNotificationWarning += (minutes, secondsLeft) =>
@@ -127,10 +137,21 @@ public class Worker : BackgroundService
                 break;
         }
 
+        ReportStatus("startup");
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
+                // Status heartbeat: once per configured interval (default 5
+                // min), never tied to the 100 ms command loop. Transitions
+                // report immediately; this only keeps HA's "last seen" fresh.
+                var heartbeatMinutes = Math.Max(1, config.StatusHeartbeatMinutes);
+                if ((DateTime.UtcNow - _lastStatusHeartbeat).TotalMinutes >= heartbeatMinutes)
+                {
+                    ReportStatus("heartbeat");
+                }
+
                 // Supervision: while a break is active, the lock screen must
                 // actually exist. Checked every ~5 s: at boot this retries
                 // until the child's session exists (the lock then appears the
@@ -181,6 +202,7 @@ public class Worker : BackgroundService
                     // next boot or reset re-enables it.
                     _timerManager.ResetTimers(excludeIdleTime: false);
                     _lockController.Unlock();
+                    ReportStatus("parent_unlock");
                 }
                 else if (command == IpcMessages.LOCK_SCREEN_CMD)
                 {
@@ -190,6 +212,7 @@ public class Worker : BackgroundService
                     // a reboot mid-lock re-locks instead of bypassing it.
                     _logger.LogInformation("Manual lock triggered.");
                     _timerManager.StartBreak(GuardianState.CauseManual);
+                    ReportStatus("manual_lock");
                 }
                 else if (command == IpcMessages.PARENT_RELEASE_CMD)
                 {
@@ -203,6 +226,7 @@ public class Worker : BackgroundService
                     NotificationManager.CancelCards();
                     _processGuardian.StopProtection();
                     _lockController.Unlock();
+                    ReportStatus("parent_release");
                 }
                 else if (command == IpcMessages.RELOAD_CONFIG_CMD)
                 {
@@ -210,6 +234,8 @@ public class Worker : BackgroundService
                     // live. The usage day is NOT reset - charged time survives.
                     config = AppConfig.Load();
                     _timerManager.UpdateConfig(config);
+                    _haStatusClient.UpdateConfig(config);
+                    ReportStatus("config_reload");
                 }
             }
             catch (Exception ex)
@@ -225,4 +251,44 @@ public class Worker : BackgroundService
         _logger.LogInformation("ScreenTimeGuardian service stopped.");
     }
 
+    /// <summary>
+    /// Fire-and-forget status post. Interlocked guard keeps overlapping
+    /// transitions from stacking HTTP calls; HA is informational and must
+    /// never delay the lock path or the IPC command loop.
+    /// </summary>
+    private void ReportStatus(string eventName)
+    {
+        if (Interlocked.Exchange(ref _statusInFlight, 1) != 0)
+        {
+            return;
+        }
+
+        _lastStatusHeartbeat = DateTime.UtcNow;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var onBreak = _timerManager.IsOnBreak;
+                var remaining = onBreak
+                    ? _timerManager.BreakRemaining.TotalSeconds
+                    : _timerManager.RemainingUsage.TotalSeconds;
+                await _haStatusClient.SendAsync(
+                    eventName, onBreak, remaining, _timerManager.CurrentBreakEndUtc);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "HA status report crashed.");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _statusInFlight, 0);
+            }
+        });
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        _haStatusClient.Dispose();
+        await base.StopAsync(cancellationToken);
+    }
 }
