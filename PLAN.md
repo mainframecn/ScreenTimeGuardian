@@ -377,3 +377,164 @@ demonstrably reliable on a real second machine.
 **Gate:** from the hub, lock a second machine and observe the overlay appear;
 unlock it and observe release + an audit line; kill the hub mid-break and confirm
 the client still enforces its local break to the end.
+
+### T2a — Family Link cross-device sync via Home Assistant (chosen direction, 2026-11-29)
+
+**Decision:** use Home Assistant as the bridge, but keep the *trigger* in STG
+(parent preference: "the trigger can come directly from the app"). HAFamilyLink
+owns the Google session (Playwright auth container, cookie refresh, per-child
+`child_id` + device list); STG never sees Google credentials or private-family
+endpoints. This replaces the direct-private-API client idea for now: without HA
+we would have to handle SAPISIDHASH/session cookies and the same identity mapping
+inside the Windows service, with no benefit to local enforcement.
+
+**Identity (which PC / which child):** every install gets a stable `SyncId`
+(GUID generated on first install, persisted in `config.json`), a `MachineLabel`
+(default host name, for humans), and a `ChildKey` (parent-chosen label such as
+`sam`). The HA automation owns the mapping `ChildKey -> Family Link child_id ->
+device_ids`; STG only sends its key. An unknown `SyncId`/`ChildKey` is ignored
+and logged — never a lock action on an unregistered machine. Machine name alone
+is not the identity (renames/reinstalls), hence the persisted GUID.
+
+**Trigger path:** TimerManager break start/end (and manual `STG_LOCK` /
+parent-unlock) raises a sync event. A new outbound `ISyncClient` in the Service
+does a fire-and-forget HTTPS POST to a configured HA webhook with
+`{syncId, childKey, event, startedUtc, endsUtc, secondsRemaining, machineLabel}`.
+Bounded timeout (~5 s) + at most two retries, on a background task: a slow or
+dead HA must never delay the local overlay. Failures go to `guardian.log` and a
+non-secret "sync: unreachable" status in Config. No inbound listener, no
+inbound firewall hole; the only new credential is the HA webhook URL/secret.
+
+**HA side:** an automation (edited in the HA web editor, per the standing HA
+workflow — never by direct REST write) receives the webhook and calls
+`familylink.lock_device` / `unlock_device` for the devices mapped to that
+`ChildKey`. STG remains the authority for the Windows PC; HAFamilyLink's
+two-way sync only keeps HA's view of the tablets current.
+
+**Invariants:** HA outage or webhook failure => local timers and lock still run
+to the end; never unlock because sync failed. Every remote action is audited in
+the HA logbook and `guardian.log`. Unregistered clients cannot trigger a lock.
+Google's private endpoints are unofficial and ToS-risky: a cookie-expiry or
+schema change can silently break tablet locks, so surface sync health in Config.
+
+**Latency gate BEFORE wiring break windows:** Google documents ~5 min / on-connect
+for app limit changes; device-lock push timing is not documented. Measure
+lock command -> visibly locked on a real supervised tablet. If latency exceeds
+a short break, sync only long breaks or fire an early pre-lock.
+
+**Phasing (each gated):** (1) status-only POST + HA logbook entry proves
+identity/transport; (2) lock/unlock on break transitions after the latency gate;
+(3) optional shared budget: HA sums HAFamilyLink daily screen-time sensors plus
+STG's periodic usage heartbeat and locks both when the combined budget is gone.
+**No code yet** — this is a logged todo, not an implementation.
+
+#### HA → PC lock and unlock (parent request, 2026-11-29)
+
+**Requirement:** the parent must be able to lock AND unlock a kid's PC from
+Home Assistant, not just have STG drive the tablets. Both must remain explicit
+parent actions — no automatic lock/unlock from a sensor, heartbeat, or tablet
+state.
+
+**Command channel (preserves outbound-only):** the PC opens NO inbound port.
+STG polls an HA command entity over HTTPS (outbound REST, per-client token
+stored in the ACL-locked `config.json`), keyed by its `SyncId`. A command is a
+one-shot JSON payload:
+`{syncId, action, nonce, issuedUtc, expiresUtc, operator, hmac}`.
+HA's automation writes it to the per-client helper only when a parent invokes
+the lock/unlock service or button. A new `HAClient` background task in the
+Service GETs that entity over HTTPS with the HA token from `config.json` every
+`PollSeconds` (default 60 s, configurable 30-300 s), verifies `SyncId`, HMAC,
+expiry and an unspent nonce, then calls `IpcMessages.SendCommand(STG_LOCK /
+STG_UNLOCK)` — the same file-drop queue the Config button and PIN unlock use —
+and clears the HA helper. The Worker's existing ~100 ms IPC loop picks up the
+marker and runs the proven `Worker` branch. No direct method call from the
+poller: every HA action goes through the same state/history/protection path as a
+local action.
+
+Why this shape: no inbound port or firewall hole on the child's machine, and
+the command queue is already ordered and single-consumer. A write-then-clear
+crash window is harmless because consumed nonces are persisted in `state.json`
+(last N, pruned by age); a replayed command is rejected. If the clear fails,
+the helper stays for retry until `expiresUtc`. Config adds `HaBaseUrl`,
+`HaToken`, `HaCommandEntity`, `HmacSecret`, `SyncId`, `ChildKey`, `PollSeconds`
+(all in the ACL-locked config; token/HMAC never logged).
+
+**Do not spam HA (parent constraint):** one conditional GET per PC per poll —
+send `If-None-Match`/`If-Modified-Since` from the previous response and treat
+`304 Not Modified` as "no command", so an unchanged entity transfers ~0 bytes.
+Randomise each client's phase (e.g. hash of `SyncId` mod `PollSeconds`) so
+multiple PCs do not hit HA on the same second. On connection failure or 5xx,
+use exponential backoff (60 s -> 2 -> 4 -> 8 min cap) before the next attempt;
+a 401/403 (bad token/HMAC) pauses polling until config is fixed and reports
+"sync: auth error" in Config — never a tight retry loop. One `HttpClient`
+with a bounded timeout (~5 s), no parallel polls, no status/heartbeat traffic
+except the existing break-event POST. Local timers/overlay are completely
+independent of this task; HA load must never change lock behaviour.
+
+**Unlock semantics — reuse the proven path:** HA `unlock` maps to the existing
+`STG_UNLOCK` command (`Worker` parent-override branch): cancel countdown cards,
+stop Task Manager protection, `ResetTimers(excludeIdleTime:false)` — the same
+"let them play now" effect as the 6-digit PIN — and call `LockController.Unlock`.
+It writes the shortened break to `breaks.jsonl`, so a remote unlock is visible
+in local history and cannot erase the charged day. A second HA action,
+`release` (= current `STG_PARENT_RELEASE`), is available later for
+"dismiss the overlay but keep the break clock"; it is not in phase 1.
+
+**Lock semantics — also reuse the proven path:** HA `lock` maps to the existing
+`STG_LOCK` command (`Worker` manual-lock branch): `TimerManager.StartBreak(
+GuardianState.CauseManual)` — a real break on the same clock/state as a usage
+break, so a reboot mid-lock still re-locks and `breaks.jsonl` gains a
+`cause: "manual"` line. It must not mint a fresh usage budget or a cosmetic
+overlay that can be dismissed without touching the timer. A second HA `lock`
+while a break is already running must NOT extend it (current behavior).
+
+**Audit note:** remote-origin lock/unlock is distinguished from a local PIN or
+Config-button action in the audit line (`source: ha`, plus operator), while the
+local state cause stays the existing `manual`/usage vocabulary.
+
+**Security invariants:** lock and unlock each require a valid signed command
+with a fresh nonce (replay of a captured command does nothing); the HMAC secret
+and HA token never enter logs. Every remote action appends an audit line to BOTH
+`guardian.log` (with SyncId, operator, timestamp, `source: ha`) and the HA
+logbook. HA outage or an unreadable command = local state unchanged: a lock
+continues to its scheduled end, a normal usage window continues counting. Never
+change lock state on failure. The child cannot forge a command from the PC:
+the command entity lives in HA and the config/state folders are SYSTEM/Admin
+locked. A compromised HA can lock/unlock by design; keep its parent account
+MFA'd.
+
+**Phasing:** adds phase (2b) after status-only transport is trusted: one test
+machine, HA `lock` -> overlay appears + `breaks.jsonl` line + HA logbook;
+HA `unlock` -> overlay disappears + audit line; replay an old command and
+confirm no effect; kill HA mid-break and confirm the PC stays locked.
+
+#### HA status tile — PC + tablet per child (parent request, 2026-12-01)
+
+**Requirement:** HA shows current status for each child (two children in this
+family) in a tile: the child's PC state from STG and the child's supervised
+tablet(s) from HAFamilyLink, side by side. This is the FIRST implementation
+phase — read-only, no remote commands yet.
+
+**PC status source:** STG posts a status event to its HA webhook on every
+transition (usage → break, break → usage, parent unlock, config reload,
+service start/stop) plus a bounded heartbeat (default 5 min, same no-spam
+rules as command polling). Payload:
+`{syncId, childKey, machineLabel, event, timestampUtc, onBreak,
+remainingSec, breakEndUtc, serviceHealth}`. HA maps `childKey` to the child
+and stores the fields in per-child helper entities. "Offline" is derived from
+a stale `timestampUtc` (N × heartbeat) — never from a missing lock state.
+
+**Tablet status source:** HAFamilyLink already exposes per-device lock state,
+screen time and remaining time; the tile reads those entities directly. No
+Google polling or auth is added to STG for this.
+
+**Tile shape:** one tile per child (or one tile with two rows): child name ->
+PC: `Locked / Using (mm:ss left) / Offline`, tablet(s): `Locked / Unlocked /
+screen time`, last update time, and a sync-health indicator. HA automation in
+the web editor assembles the entities; no code in STG renders the tile.
+
+**Gate:** in HA, force a short break on one PC and observe the tile flip to
+Locked with the real countdown; let it end and observe Using; stop that PC and
+see Offline after the staleness window; confirm the tablet row tracks
+HAFamilyLink; confirm no polling burst in HA logs (one POST per transition +
+one heartbeat per 5 min per PC).
