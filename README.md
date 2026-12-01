@@ -15,8 +15,10 @@ A Windows parental control application that forces kids to take breaks from comp
 - **Reboot-safe** - Wall-clock usage/break deadlines and break history are
   persisted; a reboot mid-break resumes it, while a boot after the deadline
   starts a fresh window instead of trapping the machine
-- **HA-ready design** - Home Assistant sync (status tile + remote lock/unlock of
-  PCs and Family Link tablets) is designed in `PLAN.md` T2a, not yet shipped
+- **HA-ready design** - Home Assistant status reporting ships in the 2026-12-01
+  build (PC state to a webhook; HAFamilyLink tablets shown beside it in HA).
+  HA-driven lock/unlock is designed in `PLAN.md` T2a but not yet shipped. See
+  `installer\HA_STATUS.txt` for the PC-side setup.
 
 ## Requirements
 
@@ -74,8 +76,9 @@ ScreenTimeGuardian/
 │   ├── uninstall.bat                    # Uninstall script
 │   ├── make-release.bat                 # Builds the self-contained release zip
 │   ├── INSTALL.txt                      # End-user instructions shipped in the zip
+│   ├── HA_STATUS.txt                    # Home Assistant status setup
 │   └── dev-run.cmd                      # Publish + run the service in a console
-├── src/ScreenTimeGuardian.Tests/        # xUnit tests (26, run in CI)
+├── src/ScreenTimeGuardian.Tests/        # xUnit tests (30, run in CI)
 ├── .github/workflows/ci.yml             # Build + test on windows-latest
 ├── PLAN.md                              # Design, decisions and staged work
 └── README.md

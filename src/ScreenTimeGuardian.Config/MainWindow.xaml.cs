@@ -33,6 +33,9 @@ public partial class MainWindow : Window
         BreakDurationBox.Text = config.BreakDurationMinutes.ToString();
         PinBox.Password = config.ParentPin;
         NotificationsCheckBox.IsChecked = config.NotificationsEnabled;
+        ChildKeyBox.Text = config.ChildKey;
+        WebhookBox.Password = config.HaStatusWebhookUrl;
+        SyncIdBox.Text = config.SyncId;
 
         foreach (var item in WarningMinutesCombo.Items)
         {
@@ -71,6 +74,24 @@ public partial class MainWindow : Window
         config.BreakDurationMinutes = breakMinutes;
         config.ParentPin = pin;
         config.NotificationsEnabled = NotificationsCheckBox.IsChecked == true;
+
+        var childKey = ChildKeyBox.Text.Trim().ToLowerInvariant();
+        if (childKey.Length > 0 && (!childKey.All(c => char.IsLetterOrDigit(c) || c == '-') || childKey.Length > 32))
+        {
+            ShowStatus("Child key may only use letters, digits and '-' (max 32).", true);
+            return;
+        }
+        var webhook = WebhookBox.Password.Trim();
+        if (webhook.Length > 0 &&
+            (!Uri.TryCreate(webhook, UriKind.Absolute, out var hookUri) ||
+             (hookUri.Scheme != Uri.UriSchemeHttp && hookUri.Scheme != Uri.UriSchemeHttps)))
+        {
+            ShowStatus("HA webhook must be a full http(s) URL.", true);
+            return;
+        }
+        config.ChildKey = childKey;
+        config.HaStatusWebhookUrl = webhook;
+        config.EnsureIdentity();
 
         if (WarningMinutesCombo.SelectedItem is System.Windows.Controls.ComboBoxItem selectedWarning &&
             int.TryParse(selectedWarning.Content.ToString(), out int warningMinutes))
@@ -146,7 +167,17 @@ public partial class MainWindow : Window
 
         if (result == MessageBoxResult.Yes)
         {
-            var config = new AppConfig();
+            // Keep the per-install identity and HA mapping: only timer/UI
+            // settings are defaults. Losing SyncId would orphan HA status.
+            var previous = AppConfig.Load();
+            var config = new AppConfig
+            {
+                SyncId = previous.SyncId,
+                ChildKey = previous.ChildKey,
+                HaStatusWebhookUrl = previous.HaStatusWebhookUrl,
+                StatusHeartbeatMinutes = previous.StatusHeartbeatMinutes
+            };
+            config.EnsureIdentity();
             try
             {
                 config.Save();

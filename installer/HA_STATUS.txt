@@ -1,0 +1,36 @@
+# Home Assistant status (optional)
+
+The service can report each kid PC's state to Home Assistant. Google auth stays
+in HA's HAFamilyLink integration; ScreenTime Guardian never sees a Google
+account. This is a read-only status channel — HA cannot lock/unlock a PC yet.
+
+## What HA needs (already created in the Bas/home setup)
+
+- One webhook automation at `http://192.168.0.111:8123/api/webhook/<id>`.
+- Two helpers per child: PC status, remaining time, last seen, sync health.
+- Template sensors `sensor.stg_<child>_pc`, `_pc_remaining`, `_tablet`,
+  `_tablet_screen`, and a dashboard named **Screen Time** (sidebar path
+  `stg-status`) with tiles for both children.
+- Tablet state comes straight from HAFamilyLink entities; no Google login in
+  ScreenTime Guardian.
+
+## On each kid PC
+
+1. Open `ScreenTimeGuardian.Config.exe` (it asks for administrator approval).
+2. Set **Child key** to `weykhin` or `danai` for that PC.
+3. Paste the full HA webhook URL into **HA webhook URL**. The URL is a secret —
+   treat it like a password; it is stored in the ACL-locked `config.json` and is
+   never written to logs.
+4. Save. The **This PC identity** field shows the generated `SyncId` (do not
+   change it). Saving applies the new sync settings to the running service.
+5. Leave the PC online: status is posted on every break/usage transition and
+   then every 5 minutes. Held/unreachable HA is backed off, never hammered. A
+   PC that stops reporting shows **Offline** in HA after ~15 minutes.
+
+## Notes
+
+- Tablet lock state in the dashboard reads HAFamilyLink's device switch; a
+  `Locked` tablet means Google Family Link currently locks that device.
+- If the status tile shows Offline shortly after a save, confirm the webhook URL
+  and child key, then check `guardian.log` for "HA status sent" / "HA status
+  send failed" lines.

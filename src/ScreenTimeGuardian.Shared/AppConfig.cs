@@ -12,6 +12,29 @@ public class AppConfig
     public int NotificationWarningMinutes { get; set; } = 5;
     public int NotificationUrgentMinutes { get; set; } = 1;
 
+    // HA status channel (PLAN.md T2a, status-only phase). SyncId is a stable
+    // per-install GUID; ChildKey maps this PC to a child in HA ("weykhin",
+    // "danai"). The webhook URL is a bearer secret and is never logged.
+    public string SyncId { get; set; } = "";
+    public string ChildKey { get; set; } = "";
+    public string HaStatusWebhookUrl { get; set; } = "";
+    public int StatusHeartbeatMinutes { get; set; } = 5;
+
+    public bool HaStatusEnabled =>
+        !string.IsNullOrWhiteSpace(SyncId) &&
+        !string.IsNullOrWhiteSpace(ChildKey) &&
+        Uri.TryCreate(HaStatusWebhookUrl, UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    /// <summary>Generate a stable identity for this install if one is missing.</summary>
+    public void EnsureIdentity()
+    {
+        if (string.IsNullOrWhiteSpace(SyncId))
+        {
+            SyncId = Guid.NewGuid().ToString("N");
+        }
+    }
+
     private static readonly string ConfigDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "ScreenTimeGuardian");
@@ -28,17 +51,28 @@ public class AppConfig
             if (!File.Exists(ConfigPath))
             {
                 var defaultConfig = new AppConfig();
+                defaultConfig.EnsureIdentity();
                 defaultConfig.Save();
                 return defaultConfig;
             }
 
             var json = File.ReadAllText(ConfigPath);
-            return JsonSerializer.Deserialize<AppConfig>(json) ?? new AppConfig();
+            var config = JsonSerializer.Deserialize<AppConfig>(json) ?? new AppConfig();
+            // Identity is generated once per install and persisted on first
+            // load; HA needs it in every status payload.
+            if (string.IsNullOrWhiteSpace(config.SyncId))
+            {
+                config.EnsureIdentity();
+                config.Save();
+            }
+            return config;
         }
         catch (Exception ex)
         {
             GuardLog.Error($"config load failed, using defaults ({ConfigPath})", ex);
-            return new AppConfig();
+            var fallback = new AppConfig();
+            fallback.EnsureIdentity();
+            return fallback;
         }
     }
 
