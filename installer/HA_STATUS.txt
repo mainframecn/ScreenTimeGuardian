@@ -1,8 +1,8 @@
-# Home Assistant status (optional)
+# Home Assistant status + lock/unlock (optional)
 
-The service can report each kid PC's state to Home Assistant. Google auth stays
-in HA's HAFamilyLink integration; ScreenTime Guardian never sees a Google
-account. This is a read-only status channel — HA cannot lock/unlock a PC yet.
+The service reports each kid PC's state to Home Assistant, and HA can lock or
+unlock a PC from its dashboard. Google auth stays in HA's HAFamilyLink
+integration; ScreenTime Guardian never sees a Google account.
 
 ## What HA needs (already created in the Bas/home setup)
 
@@ -10,7 +10,10 @@ account. This is a read-only status channel — HA cannot lock/unlock a PC yet.
 - Two helpers per child: PC status, remaining time, last seen, sync health.
 - Template sensors `sensor.stg_<child>_pc`, `_pc_remaining`, `_tablet`,
   `_tablet_screen`, and a dashboard named **Screen Time** (sidebar path
-  `stg-status`) with tiles for both children.
+  `stg-status`) with status tiles plus a **Lock / Unlock** section
+  (`input_button.stg_<child>_lock_pc` / `_unlock_pc`).
+- A command-writer automation: pressing a button writes a one-shot signed
+  command into `input_text.stg_<child>_command`, which the PC polls.
 - Tablet state comes straight from HAFamilyLink entities; no Google login in
   ScreenTime Guardian.
 
@@ -21,11 +24,32 @@ account. This is a read-only status channel — HA cannot lock/unlock a PC yet.
 3. Paste the full HA webhook URL into **HA webhook URL**. The URL is a secret —
    treat it like a password; it is stored in the ACL-locked `config.json` and is
    never written to logs.
-4. Save. The **This PC identity** field shows the generated `SyncId` (do not
+4. For lock/unlock buttons: create a long-lived access token in HA
+   (Profile -> Security -> Long-lived access tokens -> Create) and paste it into
+   **HA token**. This is a one-time step per token; the token is stored only in
+   the locked `config.json` and is never logged. Leaving it empty disables
+   command polling (status reporting still works).
+5. Save. The **This PC identity** field shows the generated `SyncId` (do not
    change it). Saving applies the new sync settings to the running service.
-5. Leave the PC online: status is posted on every break/usage transition and
+6. Leave the PC online: status is posted on every break/usage transition and
    then every 5 minutes. Held/unreachable HA is backed off, never hammered. A
    PC that stops reporting shows **Offline** in HA after ~15 minutes.
+
+## Lock / unlock from HA
+
+- Press **<child> PC lock** or **<child> PC unlock** on the Screen Time
+  dashboard. The PC picks the command up on its next poll (default 15 s,
+  configurable `CommandPollSeconds` 5-300 in `config.json`).
+- Commands expire after 2 minutes: if the PC is offline when you press, the
+  command simply lapses — press again when it is back.
+- Lock behaves exactly like the Config "Lock Now" button (a real break that
+  survives reboot); unlock behaves like the parent PIN ("play now" - timers
+  reset, next boot re-enables idle exclusion).
+- Every applied command is audited in `guardian.log`
+  ("HA command applied: lock (operator=ha, nonce=...)").
+- Replays are impossible: consumed nonces persist in `commands.json`.
+- The PC polls only its own child's helper, so a command for another child is
+  rejected and cleared.
 
 ## Notes
 
@@ -34,3 +58,5 @@ account. This is a read-only status channel — HA cannot lock/unlock a PC yet.
 - If the status tile shows Offline shortly after a save, confirm the webhook URL
   and child key, then check `guardian.log` for "HA status sent" / "HA status
   send failed" lines.
+- If lock/unlock buttons do nothing, check `guardian.log` for "HA command
+  poll failed" (bad token shows as 401/403 with an 8-minute pause).

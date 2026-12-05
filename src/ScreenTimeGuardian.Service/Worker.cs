@@ -11,6 +11,7 @@ public class Worker : BackgroundService
     private readonly LockController _lockController;
     private readonly ProcessGuardian _processGuardian;
     private readonly HaStatusClient _haStatusClient;
+    private readonly HaCommandClient _haCommandClient;
 
     // Status-only HA phase: fire-and-forget POSTs on real transitions plus a
     // bounded heartbeat. Never awaited on the lock path - HA is informational.
@@ -32,6 +33,10 @@ public class Worker : BackgroundService
         _lockController = new LockController(logger);
         _processGuardian = new ProcessGuardian(logger);
         _haStatusClient = new HaStatusClient(logger, new AppConfig());
+        // Command poller: maps validated HA commands onto the same IPC queue
+        // the Config button and PIN use - no direct lock calls from HA.
+        _haCommandClient = new HaCommandClient(logger, new AppConfig(),
+            command => IpcMessages.SendCommand(command));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -40,6 +45,7 @@ public class Worker : BackgroundService
 
         var config = AppConfig.Load();
         _haStatusClient.UpdateConfig(config);
+        _haCommandClient.UpdateConfig(config);
         _logger.LogInformation("Config loaded: Usage={Usage}min, Break={Break}min",
             config.UsageDurationMinutes, config.BreakDurationMinutes);
 
@@ -139,6 +145,38 @@ public class Worker : BackgroundService
 
         ReportStatus("startup");
 
+        // HA command pull loop (T2a phase 2b): polls a per-child helper for
+        // signed lock/unlock commands. Own task so a slow/unreachable HA never
+        // delays the 100 ms IPC loop or the lock path; polling stops with the
+        // service. Disabled entirely until a token is configured.
+        _ = Task.Run(async () =>
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await _haCommandClient.PollOnceAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "HA command poll crashed.");
+                }
+
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(_haCommandClient.PollSeconds), stoppingToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }, stoppingToken);
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -236,6 +274,7 @@ public class Worker : BackgroundService
                     config = AppConfig.Load();
                     _timerManager.UpdateConfig(config);
                     _haStatusClient.UpdateConfig(config);
+                    _haCommandClient.UpdateConfig(config);
                     ReportStatus("config_reload");
                 }
             }
@@ -290,6 +329,7 @@ public class Worker : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         _haStatusClient.Dispose();
+        _haCommandClient.Dispose();
         await base.StopAsync(cancellationToken);
     }
 }

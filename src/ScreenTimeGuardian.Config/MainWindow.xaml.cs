@@ -35,6 +35,7 @@ public partial class MainWindow : Window
         NotificationsCheckBox.IsChecked = config.NotificationsEnabled;
         ChildKeyBox.Text = config.ChildKey;
         WebhookBox.Password = config.HaStatusWebhookUrl;
+        HaTokenBox.Password = config.HaToken;
         SyncIdBox.Text = config.SyncId;
 
         foreach (var item in WarningMinutesCombo.Items)
@@ -91,6 +92,7 @@ public partial class MainWindow : Window
         }
         config.ChildKey = childKey;
         config.HaStatusWebhookUrl = webhook;
+        config.HaToken = HaTokenBox.Password.Trim();
         config.EnsureIdentity();
 
         if (WarningMinutesCombo.SelectedItem is System.Windows.Controls.ComboBoxItem selectedWarning &&
@@ -175,6 +177,7 @@ public partial class MainWindow : Window
                 SyncId = previous.SyncId,
                 ChildKey = previous.ChildKey,
                 HaStatusWebhookUrl = previous.HaStatusWebhookUrl,
+                HaToken = previous.HaToken,
                 StatusHeartbeatMinutes = previous.StatusHeartbeatMinutes
             };
             config.EnsureIdentity();
