@@ -43,6 +43,13 @@ public sealed class HaStatusClient : IDisposable
     public string? LastError => _lastError;
 
     /// <summary>
+    /// True when the next POST is not currently throttled by backoff. The
+    /// worker checks this before consuming a heartbeat slot, so a failed
+    /// send cannot silently eat the heartbeat timer.
+    /// </summary>
+    public bool CanSend => DateTime.UtcNow >= _nextAllowedUtc;
+
+    /// <summary>
     /// Send one status event. Returns false when sync is disabled, throttled
     /// after failures, or the POST failed. Never throws.
     /// </summary>

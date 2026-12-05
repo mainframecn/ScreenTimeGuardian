@@ -66,6 +66,7 @@ public class HaStatusClientTests
         using var client = new HaStatusClient(null, Config(), handler);
 
         Assert.False(await client.SendAsync("startup", false, 1800, null));
+        Assert.False(client.CanSend); // backoff active: heartbeat slot must not be consumed
         Assert.False(await client.SendAsync("heartbeat", false, 1790, null)); // throttled
         Assert.False(await client.SendAsync("heartbeat", false, 1780, null)); // throttled
         Assert.Equal(1, handler.Calls);
