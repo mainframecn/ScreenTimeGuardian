@@ -15,10 +15,9 @@ A Windows parental control application that forces kids to take breaks from comp
 - **Reboot-safe** - Wall-clock usage/break deadlines and break history are
   persisted; a reboot mid-break resumes it, while a boot after the deadline
   starts a fresh window instead of trapping the machine
-- **HA-ready design** - Home Assistant status reporting ships in the 2026-12-01
-  build (PC state to a webhook; HAFamilyLink tablets shown beside it in HA).
-  HA-driven lock/unlock is designed in `PLAN.md` T2a but not yet shipped. See
-  `installer\HA_STATUS.txt` for the PC-side setup.
+- **HA-ready design** - Home Assistant sync ships in the 2026-12-05 build: PC
+  status tiles (with HAFamilyLink tablets beside them) plus remote lock/unlock
+  buttons for each child's PC. See `installer\HA_STATUS.txt` for setup.
 
 ## Requirements
 

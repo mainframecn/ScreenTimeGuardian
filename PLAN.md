@@ -380,6 +380,17 @@ the client still enforces its local break to the end.
 
 ### T2a — Family Link cross-device sync via Home Assistant (chosen direction, 2026-11-29)
 
+**STATUS: PHASE 1 + 2b IMPLEMENTED 2026-12-05.** Status reporting (webhook ->
+helpers -> tiles) shipped as PR #31; HA -> PC lock/unlock shipped as the
+command-pull described below (PR following). The tablet-lock-on-break trigger
+(status -> HAFamilyLink) is still design-only pending the latency gate.
+Implementation notes: webhook automations cannot return response bodies (tested
+2026-12-05), so commands use the token pull, not a response channel; HA input_text
+caps at 255 chars (command JSON is ~210); input_button entities land in the
+`input_button` domain as `input_button.stg_<child>_<action>_pc`; HMAC is not
+possible in HA templates, so authenticity = HA token + per-child helper + nonce
++ 2-minute expiry (documented deviation from the HMAC sketch below).
+
 **Decision:** use Home Assistant as the bridge, but keep the *trigger* in STG
 (parent preference: "the trigger can come directly from the app"). HAFamilyLink
 owns the Google session (Playwright auth container, cookie refresh, per-child

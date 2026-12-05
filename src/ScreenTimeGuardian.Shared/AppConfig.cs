@@ -19,12 +19,19 @@ public class AppConfig
     public string ChildKey { get; set; } = "";
     public string HaStatusWebhookUrl { get; set; } = "";
     public int StatusHeartbeatMinutes { get; set; } = 5;
+    // HA command pull (T2a phase 2b): long-lived token + poll interval.
+    // Token is a secret: stored in ACL-locked config.json, never logged.
+    public string HaToken { get; set; } = "";
+    public int CommandPollSeconds { get; set; } = 15;
 
     public bool HaStatusEnabled =>
         !string.IsNullOrWhiteSpace(SyncId) &&
         !string.IsNullOrWhiteSpace(ChildKey) &&
         Uri.TryCreate(HaStatusWebhookUrl, UriKind.Absolute, out var uri) &&
         (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    public bool HaCommandsEnabled =>
+        HaStatusEnabled && !string.IsNullOrWhiteSpace(HaToken);
 
     /// <summary>Generate a stable identity for this install if one is missing.</summary>
     public void EnsureIdentity()

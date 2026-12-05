@@ -89,6 +89,9 @@
                         <TextBlock Text="HA webhook URL (secret - not shown again)"
                                    Foreground="#AAFFFFFF" FontSize="12"/>
                         <PasswordBox x:Name="WebhookBox" FontSize="14" Padding="8" Margin="0,3,0,8"/>
+                        <TextBlock Text="HA token (enables lock/unlock buttons in HA - secret)"
+                                   Foreground="#AAFFFFFF" FontSize="12"/>
+                        <PasswordBox x:Name="HaTokenBox" FontSize="14" Padding="8" Margin="0,3,0,8"/>
                         <TextBlock Text="This PC identity (generated once):"
                                    Foreground="#AAFFFFFF" FontSize="12"/>
                         <TextBox x:Name="SyncIdBox" FontSize="12" Padding="6" Margin="0,3,0,0"
