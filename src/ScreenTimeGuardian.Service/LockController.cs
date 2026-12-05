@@ -39,6 +39,10 @@ public class LockController
             IsLocked = false;
         }
 
+        // Never stack overlays: an orphan from a previous instance would sit
+        // under the new one and survive its unlock.
+        KillOrphanOverlays();
+
         // --seconds is the resumed-break path (PLAN.md T1): the child must see
         // the REAL remaining time, not a fresh full duration. --duration stays
         // the normal new-break path.
@@ -113,6 +117,10 @@ public class LockController
         if (!IsLocked)
         {
             _logger?.LogWarning("Not locked, ignoring unlock request.");
+            // Still sweep: a service restart mid-break can leave an overlay
+            // alive that this instance never tracked. "Unlocked" must mean no
+            // lock screen anywhere on the desktop.
+            KillOrphanOverlays();
             return;
         }
 
@@ -133,6 +141,42 @@ public class LockController
         {
             _logger?.LogError(ex, "Failed to close lock screen.");
             IsLocked = false;
+        }
+        KillOrphanOverlays();
+    }
+
+    // An overlay left alive by a PREVIOUS service instance (restart mid-break)
+    // is invisible to IsOverlayAlive/IsLocked - this instance only tracks the
+    // process it launched. Without a sweep, Unlock() closes the tracked child
+    // and the orphan keeps the desktop locked while HA reports "Using".
+    private const string OverlayProcessName = "ScreenTimeGuardian.LockScreen";
+
+    private void KillOrphanOverlays()
+    {
+        var trackedId = _lockScreenProcess?.Id;
+        foreach (var proc in Process.GetProcessesByName(OverlayProcessName))
+        {
+            if (trackedId.HasValue && proc.Id == trackedId.Value)
+            {
+                proc.Dispose();
+                continue;
+            }
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill();
+                    _logger?.LogWarning("Killed orphan lock screen process {Id}.", proc.Id);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning("Could not kill orphan lock screen {Id}: {Reason}", proc.Id, ex.Message);
+            }
+            finally
+            {
+                proc.Dispose();
+            }
         }
     }
 }

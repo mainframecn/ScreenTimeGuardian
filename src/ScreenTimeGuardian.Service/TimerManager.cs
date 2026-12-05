@@ -20,6 +20,9 @@ public class TimerManager
     private bool _warning5Sent;
     private bool _warning1Sent;
     private double _usageAccumSec;
+    private double _bonusSec;
+    private bool _suspended;
+    private double _suspendedRemainingSec;
     private DateTime _lastStateSave = DateTime.MinValue;
     private TimeSpan _remainingUsage;
     private TimeSpan _remainingBreak;
@@ -29,6 +32,7 @@ public class TimerManager
     public event Action<int, int>? OnNotificationWarning; // (minutesLabel, actualSecondsLeft)
 
     public bool IsOnBreak => _isOnBreak;
+    public bool IsSuspended => _suspended;
     public TimeSpan RemainingUsage => _remainingUsage;
     public TimeSpan RemainingBreak => _remainingBreak;
 
@@ -58,17 +62,20 @@ public class TimerManager
     // it is the full-date wall-clock moment this window was due to expire.
     public void Start(AppConfig config, bool excludeIdleTime = true,
         double restoredUsageSec = 0, DateTime? restoredUsageEndUtc = null,
-        double restoredRemainingSec = -1)
+        double restoredRemainingSec = -1, double bonusSec = 0)
     {
         _config = config;
         _excludeIdleTime = excludeIdleTime;
+        // Bonus seconds extend the current window (HA "+15/+30/+60 min"). The
+        // caller carries any bonus across a resume; a fresh window starts clean.
+        _bonusSec = Math.Max(0, bonusSec);
+        var effectiveLimit = TimeSpan.FromMinutes(config.UsageDurationMinutes) + TimeSpan.FromSeconds(_bonusSec);
         if (restoredRemainingSec >= 0)
         {
             // Remaining time is authoritative when the parent changed the
             // usage limit while the machine was off (deadline came from the
             // old limit): restore exactly the real wall-clock remainder.
-            _usageAccumSec = Math.Max(0,
-                TimeSpan.FromMinutes(config.UsageDurationMinutes).TotalSeconds - restoredRemainingSec);
+            _usageAccumSec = Math.Max(0, effectiveLimit.TotalSeconds - restoredRemainingSec);
             _usageStartTime = DateTime.UtcNow - TimeSpan.FromSeconds(_usageAccumSec);
         }
         else if (restoredUsageEndUtc.HasValue)
@@ -76,8 +83,9 @@ public class TimerManager
             // Derive everything from the saved deadline, never from seconds
             // alone: a machine that was off for 20 minutes inside a window
             // must come back with only the real remainder, not a fresh budget
-            // and not a charge for the time it was powered down.
-            _usageStartTime = restoredUsageEndUtc.Value - TimeSpan.FromMinutes(config.UsageDurationMinutes);
+            // and not a charge for the time it was powered down. The deadline
+            // already includes any bonus, so subtract the effective limit.
+            _usageStartTime = restoredUsageEndUtc.Value - effectiveLimit;
             _usageAccumSec = Math.Max(0, (DateTime.UtcNow - _usageStartTime).TotalSeconds);
         }
         else
@@ -88,8 +96,7 @@ public class TimerManager
         _isOnBreak = false;
         _warning5Sent = false;
         _warning1Sent = false;
-        _remainingUsage = TimeSpan.FromMinutes(config.UsageDurationMinutes) -
-                          TimeSpan.FromSeconds(_usageAccumSec);
+        _remainingUsage = effectiveLimit - TimeSpan.FromSeconds(_usageAccumSec);
 
         // Event-driven activity is dead: a session-0 service receives no input
         // events, so UpdateActivity() never fires and OnBecameIdle would freeze
@@ -161,9 +168,117 @@ public class TimerManager
             config.UsageDurationMinutes, config.BreakDurationMinutes);
     }
 
+    // ---- Parent-controlled time grants (Home Assistant) ----
+
+    // Google Family Link style bonus: extend the CURRENT usage window by N
+    // minutes. During a break, end the break first (the kid gets the time
+    // back), then grant the bonus to the fresh window. While suspended, add to
+    // the frozen remainder (it applies on resume).
+    public void AddBonusMinutes(int minutes)
+    {
+        if (minutes <= 0) return;
+
+        if (_suspended)
+        {
+            _suspendedRemainingSec += minutes * 60.0;
+            SaveState();
+            _logger?.LogInformation("Bonus {Minutes} min added while suspended ({Sec}s frozen).",
+                minutes, (int)_suspendedRemainingSec);
+            return;
+        }
+
+        if (_isOnBreak)
+        {
+            // EndBreak fires OnBreakTimeReached -> the Worker unlocks and stops
+            // protection. The bonus then lands on the fresh window.
+            EndBreak();
+        }
+
+        _bonusSec += minutes * 60.0;
+        SaveState();
+        _logger?.LogInformation("Bonus {Minutes} min granted ({BonusSec}s on window).",
+            minutes, (int)_bonusSec);
+    }
+
+    // Suspend the timeout until resumed: freeze the usage clock and the
+    // remaining time. If a break is active, end it first (reuses the proven
+    // unlock path: EndBreak -> OnBreakTimeReached -> Worker unlocks).
+    public void Suspend()
+    {
+        if (_suspended)
+        {
+            _logger?.LogWarning("Already suspended; ignoring suspend request.");
+            return;
+        }
+
+        if (_isOnBreak) EndBreak();
+
+        _suspendedRemainingSec = Math.Max(0, _remainingUsage.TotalSeconds);
+        _suspended = true;
+        _usageTimer?.Dispose();
+        _usageTimer = null;
+        SaveState();
+        _logger?.LogInformation("Timeout suspended by parent ({Sec}s frozen).",
+            (int)_suspendedRemainingSec);
+    }
+
+    public void Resume()
+    {
+        if (!_suspended)
+        {
+            _logger?.LogWarning("Not suspended; ignoring resume request.");
+            return;
+        }
+
+        _suspended = false;
+        var remaining = _suspendedRemainingSec;
+        _suspendedRemainingSec = 0;
+        _activityCheckTimer?.Dispose();
+        _activityCheckTimer = null;
+
+        if (remaining <= 0)
+        {
+            // Suspended with no time left: never trap - hand out a fresh window.
+            Start(_config, _excludeIdleTime);
+            return;
+        }
+
+        // The frozen remainder may exceed the configured limit (bonus granted
+        // while suspended). Carry the excess as bonus seconds so the window
+        // math stays correct; restoredRemainingSec is the FULL frozen amount.
+        var limitSec = TimeSpan.FromMinutes(_config.UsageDurationMinutes).TotalSeconds;
+        var bonus = Math.Max(0, remaining - limitSec);
+        Start(_config, _excludeIdleTime, restoredRemainingSec: remaining, bonusSec: bonus);
+        _logger?.LogInformation("Timeout resumed by parent ({Sec}s remaining).", (int)remaining);
+    }
+
+    // Boot path for a suspended state (PLAN.md T1): restore the frozen
+    // remainder without starting the usage clock.
+    public void StartSuspended(AppConfig config, double frozenRemainingSec)
+    {
+        _config = config;
+        _suspended = true;
+        _suspendedRemainingSec = Math.Max(0, frozenRemainingSec);
+        _remainingUsage = TimeSpan.FromSeconds(_suspendedRemainingSec);
+        _isOnBreak = false;
+        _breakStartTime = null;
+        _usageAccumSec = 0;
+        _bonusSec = 0;
+        _warning5Sent = false;
+        _warning1Sent = false;
+        _usageTimer?.Dispose();
+        _usageTimer = null;
+        _breakTimer?.Dispose();
+        _breakTimer = null;
+        SaveState();
+        _logger?.LogInformation("TimerManager started SUSPENDED ({Sec}s frozen).",
+            (int)_suspendedRemainingSec);
+    }
+
     private void OnUsageTick(object? state)
     {
         if (_isOnBreak) return;
+        if (_suspended) return; // defensive; the usage timer is not started while suspended
 
         // Idle exclusion: absent user -> clock frozen, no time charged.
         // LASTINPUTINFO is system-wide, so this freezes whenever NOBODY at the
@@ -176,7 +291,7 @@ public class TimerManager
 
         var elapsed = DateTime.UtcNow - _usageStartTime;
         _usageAccumSec = elapsed.TotalSeconds;
-        var totalTime = TimeSpan.FromMinutes(_config.UsageDurationMinutes);
+        var totalTime = TimeSpan.FromMinutes(_config.UsageDurationMinutes) + TimeSpan.FromSeconds(_bonusSec);
         _remainingUsage = totalTime - elapsed;
 
         if (_remainingUsage.TotalSeconds <= 0)
@@ -287,6 +402,7 @@ public class TimerManager
         _isOnBreak = false;
         _breakStartTime = null;
         _usageAccumSec = 0;
+        _bonusSec = 0; // fresh window: a previously granted bonus does not carry over
         _usageStartTime = DateTime.UtcNow;
 
         _breakTimer?.Dispose();
@@ -313,12 +429,15 @@ public class TimerManager
                 // The absolute full-date deadline of the CURRENT usage window.
                 // Derived from the fixed window start, so it stays stable
                 // between the 10-second saves and survives any power cut.
-                UsageEndUtc = _isOnBreak ? null :
-                    _usageStartTime.Add(TimeSpan.FromMinutes(_config.UsageDurationMinutes)),
+                UsageEndUtc = _isOnBreak || _suspended ? null :
+                    _usageStartTime.Add(TimeSpan.FromMinutes(_config.UsageDurationMinutes) + TimeSpan.FromSeconds(_bonusSec)),
                 OnBreak = _isOnBreak,
                 BreakStartUtc = _breakStartTime,
                 BreakEndUtc = _isOnBreak ? _breakEndUtc : null,
-                Cause = _breakCause
+                Cause = _breakCause,
+                BonusSec = Math.Round(_bonusSec, 1),
+                Suspended = _suspended,
+                SuspendedRemainingSec = Math.Round(_suspendedRemainingSec, 1)
             };
             state.Save(_stateDir);
             _lastStateSave = DateTime.UtcNow;

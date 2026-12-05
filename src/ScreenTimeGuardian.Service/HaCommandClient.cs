@@ -24,6 +24,9 @@ public sealed class HaCommandClient : IDisposable
 {
     public const string ActionLock = "lock";
     public const string ActionUnlock = "unlock";
+    public const string ActionBonus = "bonus";
+    public const string ActionSuspend = "suspend";
+    public const string ActionResume = "resume";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -32,7 +35,8 @@ public sealed class HaCommandClient : IDisposable
 
     private readonly ILogger? _logger;
     private readonly HttpClient _http;
-    private readonly Action<string> _apply; // "lock" | "unlock"
+    // (ipcCommand, payload): payload carries bonus minutes for STG_BONUS.
+    private readonly Action<string, string?> _apply;
     private readonly string _noncePath;
     private readonly HashSet<string> _consumed = new();
     private readonly Dictionary<string, DateTimeOffset> _nonceSeen = new();
@@ -44,7 +48,7 @@ public sealed class HaCommandClient : IDisposable
     private string? _lastError;
     private bool _noncesLoaded;
 
-    public HaCommandClient(ILogger? logger, AppConfig config, Action<string> apply,
+    public HaCommandClient(ILogger? logger, AppConfig config, Action<string, string?> apply,
         string? baseDir = null, HttpMessageHandler? handler = null)
     {
         _logger = logger;
@@ -135,6 +139,7 @@ public sealed class HaCommandClient : IDisposable
     {
         string action, childKey, nonce, @operator;
         DateTimeOffset issued, expires;
+        int minutes = 0;
         try
         {
             using var cmd = JsonDocument.Parse(state);
@@ -145,6 +150,7 @@ public sealed class HaCommandClient : IDisposable
             @operator = root.TryGetProperty("operator", out var op) ? op.GetString() ?? "unknown" : "unknown";
             issued = DateTimeOffset.Parse(root.GetProperty("issuedUtc").GetString() ?? "");
             expires = DateTimeOffset.Parse(root.GetProperty("expiresUtc").GetString() ?? "");
+            minutes = root.TryGetProperty("minutes", out var mEl) && mEl.TryGetInt32(out var mv) ? mv : 0;
         }
         catch (Exception ex)
         {
@@ -158,7 +164,8 @@ public sealed class HaCommandClient : IDisposable
 
         var now = DateTimeOffset.UtcNow;
         var problems = new List<string>();
-        if (action is not (ActionLock or ActionUnlock)) problems.Add($"unknown action '{action}'");
+        if (action is not (ActionLock or ActionUnlock or ActionBonus or ActionSuspend or ActionResume))
+            problems.Add($"unknown action '{action}'");
         if (!string.Equals(childKey, _config.ChildKey.Trim().ToLowerInvariant(), StringComparison.Ordinal))
             problems.Add($"childKey '{childKey}' does not match this PC");
         if (string.IsNullOrWhiteSpace(nonce)) problems.Add("missing nonce");
@@ -186,7 +193,33 @@ public sealed class HaCommandClient : IDisposable
 
         // Apply BEFORE consuming/clearing: if the IPC write fails the command
         // stays pending and is retried; if clear fails the nonce blocks replay.
-        _apply(action == ActionLock ? IpcMessages.LOCK_SCREEN_CMD : IpcMessages.UNLOCK_SCREEN_CMD);
+        string ipcCommand;
+        string? payload = null;
+        switch (action)
+        {
+            case ActionLock:
+                ipcCommand = IpcMessages.LOCK_SCREEN_CMD;
+                break;
+            case ActionUnlock:
+                ipcCommand = IpcMessages.UNLOCK_SCREEN_CMD;
+                break;
+            case ActionBonus:
+                ipcCommand = IpcMessages.BONUS_CMD;
+                payload = (minutes >= 1 && minutes <= 240 ? minutes : 15).ToString();
+                break;
+            case ActionSuspend:
+                ipcCommand = IpcMessages.SUSPEND_CMD;
+                break;
+            case ActionResume:
+                ipcCommand = IpcMessages.RESUME_CMD;
+                break;
+            default:
+                // Unreachable: the action whitelist above already rejected it.
+                await ClearHelperAsync(origin, entity, ct);
+                Succeed();
+                return false;
+        }
+        _apply(ipcCommand, payload);
 
         lock (_nonceGate)
         {
