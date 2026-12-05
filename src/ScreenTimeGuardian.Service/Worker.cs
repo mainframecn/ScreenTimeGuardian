@@ -36,7 +36,11 @@ public class Worker : BackgroundService
         // Command poller: maps validated HA commands onto the same IPC queue
         // the Config button and PIN use - no direct lock calls from HA.
         _haCommandClient = new HaCommandClient(logger, new AppConfig(),
-            command => IpcMessages.SendCommand(command));
+            (command, payload) =>
+            {
+                if (payload == null) IpcMessages.SendCommand(command);
+                else IpcMessages.SendCommandWithPayload(command, payload);
+            });
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -121,7 +125,8 @@ public class Worker : BackgroundService
                 _logger.LogInformation("Restoring {Sec}s of accumulated usage from persisted state.",
                     (int)plan.Value.TotalSeconds);
                 _timerManager.Start(config, excludeIdleTime: !underService,
-                    restoredUsageSec: plan.Value.TotalSeconds);
+                    restoredUsageSec: plan.Value.TotalSeconds,
+                    bonusSec: state!.BonusSec);
                 break;
 
             case StartupAction.RestoreUsageUntilDeadline:
@@ -129,7 +134,16 @@ public class Worker : BackgroundService
                     state!.UsageEndUtc, (int)plan.Value.TotalSeconds);
                 _timerManager.Start(config, excludeIdleTime: !underService,
                     restoredUsageEndUtc: state.UsageEndUtc!.Value,
-                    restoredRemainingSec: plan.Value.TotalSeconds);
+                    restoredRemainingSec: plan.Value.TotalSeconds,
+                    bonusSec: state.BonusSec);
+                break;
+
+            case StartupAction.RestoreSuspended:
+                // Parent suspended the timeout before the machine went down:
+                // restore the suspended condition (frozen remainder, no clock).
+                _logger.LogInformation("Restoring suspended state ({Sec}s frozen).",
+                    (int)plan.Value.TotalSeconds);
+                _timerManager.StartSuspended(config, plan.Value.TotalSeconds);
                 break;
 
             case StartupAction.FreshBudgetAfterElapsedBreak:
@@ -207,7 +221,8 @@ public class Worker : BackgroundService
                     }
                 }
 
-                var command = IpcMessages.WaitForCommand(500);
+                var ipc = IpcMessages.WaitForCommandEx(500);
+                var command = ipc?.Command;
                 if (command == IpcMessages.PIN_REQUEST)
                 {
                     // Overlay asked for the PIN; reply with a one-shot grant file.
@@ -277,6 +292,31 @@ public class Worker : BackgroundService
                     _haCommandClient.UpdateConfig(config);
                     ReportStatus("config_reload");
                 }
+                else if (command == IpcMessages.SUSPEND_CMD)
+                {
+                    // HA: turn the timeout off until resumed. Ends any running
+                    // break (which fires the unlock path) and freezes the
+                    // remaining time.
+                    _logger.LogInformation("Timeout suspended by parent (HA).");
+                    _timerManager.Suspend();
+                    _parentReleased = false;
+                    ReportStatus("suspend");
+                }
+                else if (command == IpcMessages.RESUME_CMD)
+                {
+                    // HA: turn the timeout back on with the frozen remainder.
+                    _logger.LogInformation("Timeout resumed by parent (HA).");
+                    _timerManager.Resume();
+                    ReportStatus("resume");
+                }
+                else if (command == IpcMessages.BONUS_CMD)
+                {
+                    // HA: grant bonus minutes to the current usage window.
+                    var minutes = ParseBonusMinutes(ipc?.Payload);
+                    _logger.LogInformation("Bonus {Minutes} min granted (HA).", minutes);
+                    _timerManager.AddBonusMinutes(minutes);
+                    ReportStatus("bonus");
+                }
             }
             catch (Exception ex)
             {
@@ -290,6 +330,11 @@ public class Worker : BackgroundService
         _processGuardian.StopProtection();
         _logger.LogInformation("ScreenTimeGuardian service stopped.");
     }
+
+    // Bonus minutes from the HA command payload; clamp to a sane range and
+    // default to 15 when the payload is missing or corrupt.
+    private static int ParseBonusMinutes(string? payload)
+        => int.TryParse(payload, out var m) && m >= 1 ? Math.Min(m, 240) : 15;
 
     /// <summary>
     /// Fire-and-forget status post. Interlocked guard keeps overlapping

@@ -32,6 +32,14 @@ public class GuardianState
     public DateTime? BreakStartUtc { get; set; }
     public DateTime? BreakEndUtc { get; set; }
     public string Cause { get; set; } = CauseUsage;
+    // Bonus seconds granted to the CURRENT usage window (HA "+15/+30/+60
+    // min", Google Family Link style). Zero for legacy files. Extends the
+    // window deadline; cleared when a fresh window is minted.
+    public double BonusSec { get; set; }
+    // Parent suspended the timeout (HA): the usage clock is stopped and the
+    // remaining time is frozen until Resume.
+    public bool Suspended { get; set; }
+    public double SuspendedRemainingSec { get; set; }
     public DateTime LastSavedUtc { get; set; }
 
     // baseDir is a test seam: production code always uses the shared
@@ -89,6 +97,17 @@ public class GuardianState
             if (state.UsageAccumulatedSec < 0 || double.IsNaN(state.UsageAccumulatedSec))
             {
                 throw new InvalidDataException("usageAccumulatedSec is negative or NaN");
+            }
+            // A negative bonus / frozen remainder cannot come from our writes;
+            // if present the file is hand-edited or corrupt. Clamp to zero
+            // rather than drop the whole charged day over a minor field.
+            if (state.BonusSec < 0 || double.IsNaN(state.BonusSec))
+            {
+                state.BonusSec = 0;
+            }
+            if (state.SuspendedRemainingSec < 0 || double.IsNaN(state.SuspendedRemainingSec))
+            {
+                state.SuspendedRemainingSec = 0;
             }
             // A deadline absurdly far beyond the last save is a corrupt or
             // transplanted file: trusting it could suppress the lock forever.
@@ -178,6 +197,14 @@ public class GuardianState
             return new StartupPlan(StartupAction.NoState, TimeSpan.Zero);
         }
 
+        // Parent suspended the timeout: restore the suspended condition (no
+        // usage clock, frozen remainder) regardless of any deadline on file.
+        if (state.Suspended)
+        {
+            return new StartupPlan(StartupAction.RestoreSuspended,
+                TimeSpan.FromSeconds(state.SuspendedRemainingSec));
+        }
+
         if (state.OnBreak)
         {
             if (state.BreakEndUtc > nowUtc)
@@ -223,7 +250,8 @@ public enum StartupAction
     FreshBudgetAfterElapsedBreak,
     FreshBudgetAfterElapsedUsage,
     RestoreUsage,
-    RestoreUsageUntilDeadline
+    RestoreUsageUntilDeadline,
+    RestoreSuspended
 }
 
 // Value: remaining break time for ResumeBreak, remaining usage time for

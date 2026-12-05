@@ -247,6 +247,63 @@ public class GuardianStateTests : IDisposable
     }
 
     [Fact]
+    public void SuspendedStateRestoresSuspendedWithFrozenRemainder()
+    {
+        // Parent suspended via HA, then the machine rebooted: the suspended
+        // condition (not the usage deadline) must win on boot.
+        var now = DateTime.UtcNow;
+        var state = FreshState();
+        state.OnBreak = false;
+        state.BreakStartUtc = null;
+        state.BreakEndUtc = null;
+        state.Suspended = true;
+        state.SuspendedRemainingSec = 1234;
+        // A stale future deadline must NOT take precedence over suspended.
+        state.UsageEndUtc = now.AddMinutes(30);
+
+        var plan = GuardianState.PlanStartup(state, now);
+        Assert.Equal(StartupAction.RestoreSuspended, plan.Action);
+        Assert.Equal(1234, plan.Value.TotalSeconds);
+    }
+
+    [Fact]
+    public void BonusAndSuspendedFieldsRoundTrip()
+    {
+        var state = FreshState();
+        state.OnBreak = false;
+        state.BreakStartUtc = null;
+        state.BreakEndUtc = null;
+        state.BonusSec = 900;
+        state.Suspended = true;
+        state.SuspendedRemainingSec = 456;
+        state.Save(_dir);
+
+        var loaded = GuardianState.Load(_dir);
+        Assert.NotNull(loaded);
+        Assert.Equal(900, loaded!.BonusSec);
+        Assert.True(loaded.Suspended);
+        Assert.Equal(456, loaded.SuspendedRemainingSec);
+    }
+
+    [Fact]
+    public void NegativeBonusIsClampedNotRejected()
+    {
+        // A hand-edited / corrupt minor field must not drop the whole charged
+        // day; clamp bonus to zero and keep the rest of the state.
+        var state = FreshState();
+        state.OnBreak = false;
+        state.BreakStartUtc = null;
+        state.BreakEndUtc = null;
+        state.UsageEndUtc = null;
+        state.BonusSec = -5;
+        state.Save(_dir);
+
+        var loaded = GuardianState.Load(_dir);
+        Assert.NotNull(loaded);
+        Assert.Equal(0, loaded!.BonusSec);
+    }
+
+    [Fact]
     public void AppendBreakWritesOneJsonLinePerBreak()
     {
         var start = new DateTime(2026, 11, 18, 9, 15, 0, DateTimeKind.Utc);
