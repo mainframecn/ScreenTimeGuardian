@@ -147,7 +147,8 @@ public class Worker : BackgroundService
                 // min), never tied to the 100 ms command loop. Transitions
                 // report immediately; this only keeps HA's "last seen" fresh.
                 var heartbeatMinutes = Math.Max(1, config.StatusHeartbeatMinutes);
-                if ((DateTime.UtcNow - _lastStatusHeartbeat).TotalMinutes >= heartbeatMinutes)
+                if ((DateTime.UtcNow - _lastStatusHeartbeat).TotalMinutes >= heartbeatMinutes
+                    && _haStatusClient.CanSend)
                 {
                     ReportStatus("heartbeat");
                 }
