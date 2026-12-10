@@ -150,7 +150,23 @@ echo [5/6] Locking down settings and command queue...
 :: and an unresolvable name makes icacls skip the grant silently.
 :: /inheritance:r drops the inherited read/write entries for ordinary users.
 mkdir "%ProgramData%\ScreenTimeGuardian" 2>nul
-icacls "%ProgramData%\ScreenTimeGuardian" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /t
+:: TWO PASSES - do not merge them back into one. (OI)(CI) are container-only
+:: flags: icacls silently drops a grant carrying them when the target is a
+:: FILE (exit 0, "success"), while /inheritance:r still strips that file's
+:: inherited ACEs. A single flagged /t pass therefore left every PRE-EXISTING
+:: file (config.json, state.json, ...) with an empty DACL after an upgrade -
+:: nobody, not even SYSTEM, could read or write it: the config tool showed
+:: default settings and failed every save. Fresh installs were unaffected
+:: because their files are created after this step and inherit the folder ACEs.
+:: Pass 1: flags-free grant on everything - works on files AND folders, and
+:: repairs files already left empty by older installers.
+icacls "%ProgramData%\ScreenTimeGuardian" /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /t
+if %errorlevel% neq 0 goto :acl_fail
+:: Pass 2: containers only (no /t) - restore the (OI)(CI) grant on the folder
+:: and its subfolders so files created later keep inheriting the lockdown.
+icacls "%ProgramData%\ScreenTimeGuardian" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+if %errorlevel% neq 0 goto :acl_fail
+for /d %%D in ("%ProgramData%\ScreenTimeGuardian\*") do icacls "%%~fD" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
 if %errorlevel% neq 0 goto :acl_fail
 :: Verify it took: no inherited ACE may remain on the root (locale-independent
 :: check - the (I) flag is a literal, unlike account names). find.exe is called
@@ -158,6 +174,10 @@ if %errorlevel% neq 0 goto :acl_fail
 :: resolves bare "find" to GNU find, which silently breaks this check.
 for /f "delims=" %%A in ('icacls "%ProgramData%\ScreenTimeGuardian" ^| "%SystemRoot%\System32\find.exe" /c "(I)"') do set "acl_inherited=%%A"
 if not "%acl_inherited%"=="0" goto :acl_fail
+:: Verify every existing FILE too: an empty DACL means the grant was silently
+:: skipped (see above) and the app could no longer touch its own settings.
+powershell -NoProfile -Command "$bad=@(); Get-ChildItem '%ProgramData%\ScreenTimeGuardian' -Recurse -File -Force | ForEach-Object { if ((Get-Acl $_.FullName).Access.Count -eq 0) { $bad += $_.FullName } }; if ($bad.Count) { $bad | ForEach-Object { Write-Output ('BROKEN DACL: ' + $_) }; exit 1 }"
+if %errorlevel% neq 0 goto :acl_fail
 echo      Settings folder locked to SYSTEM + Administrators only.
 goto :acl_ok
 
