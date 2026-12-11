@@ -31,6 +31,7 @@ public class HaStatusClientTests
     {
         SyncId = "abc123",
         ChildKey = "Weykhin",
+        UsageDurationMinutes = 30,
         HaStatusWebhookUrl = webhook
     };
 
@@ -57,6 +58,29 @@ public class HaStatusClientTests
         Assert.Equal("ok", root.GetProperty("serviceHealth").GetString());
         Assert.True(root.TryGetProperty("machineLabel", out _));
         Assert.True(root.TryGetProperty("timestampUtc", out _));
+        // On break there is no usage window running.
+        Assert.Equal(30, root.GetProperty("usageMinutes").GetDouble());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, root.GetProperty("windowStartUtc").ValueKind);
+    }
+
+    [Fact]
+    public async Task UsageWindowCarriesSharedPoolFields()
+    {
+        var handler = new RecordingHandler();
+        using var client = new HaStatusClient(null, Config(), handler);
+
+        var sent = await client.SendAsync("heartbeat", false, 899.4, null);
+
+        Assert.True(sent);
+        using var doc = System.Text.Json.JsonDocument.Parse(handler.LastBody!);
+        var root = doc.RootElement;
+        Assert.Equal(30, root.GetProperty("usageMinutes").GetDouble());
+        // window start = timestamp - (window - remaining) = timestamp - 900.6 s
+        var ts = DateTime.Parse(root.GetProperty("timestampUtc").GetString()!,
+            null, System.Globalization.DateTimeStyles.RoundtripKind);
+        var ws = DateTime.Parse(root.GetProperty("windowStartUtc").GetString()!,
+            null, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(900.6, (ts - ws).TotalSeconds, precision: 1);
     }
 
     [Fact]

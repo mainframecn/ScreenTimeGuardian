@@ -81,6 +81,16 @@ public sealed class HaStatusClient : IDisposable
             onBreak,
             remainingSec = Math.Round(Math.Max(0, remainingSec), 1),
             breakEndUtc = breakEndUtc?.ToString("o"),
+            // Shared-pool fields: HA unions PC-window and tablet usage, so it
+            // needs the window size and its exact start (null while on break).
+            // Elapsed = window - remaining, clamped so drift/suspend can never
+            // produce a future start.
+            usageMinutes = Math.Max(1, _config.UsageDurationMinutes),
+            windowStartUtc = onBreak
+                ? (string?)null
+                : now.AddSeconds(-Math.Clamp(
+                    _config.UsageDurationMinutes * 60.0 - remainingSec,
+                    0, _config.UsageDurationMinutes * 60.0)).ToString("o"),
             serviceHealth = IsHealthy ? "ok" : "degraded"
         };
 
